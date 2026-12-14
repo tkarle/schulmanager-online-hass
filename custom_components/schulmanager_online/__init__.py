@@ -3,9 +3,11 @@ from __future__ import annotations
 
 import logging
 
+import aiohttp
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import Platform
 from homeassistant.core import HomeAssistant
+from homeassistant.exceptions import ConfigEntryNotReady
 from homeassistant.helpers.device_registry import (
     async_get as async_get_device_registry,
 )
@@ -21,6 +23,16 @@ from .devices import async_register_devices
 _LOGGER = logging.getLogger(__name__)
 
 PLATFORMS: list[Platform] = [Platform.SENSOR, Platform.CALENDAR]
+
+
+def _is_transient_error(err: BaseException) -> bool:
+    """Return True if an exception (or its cause) is a transient network/timeout error."""
+    cur: BaseException | None = err
+    while cur is not None:
+        if isinstance(cur, (aiohttp.ClientError, TimeoutError, OSError)):
+            return True
+        cur = cur.__cause__
+    return False
 
 
 async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
@@ -43,6 +55,8 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
             # Multi-school account: Create API instance per school
             _LOGGER.info("Setting up multi-school account with %d schools", len(schools))
             
+            transient_error: Exception | None = None
+
             for school in schools:
                 school_id = school.get("id")
                 school_name = school.get("name")
@@ -97,10 +111,16 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
                     
                 except Exception as e:
                     _LOGGER.error("Failed to setup school %s (ID: %d): %s", school_name, school_id, e)
+                    if _is_transient_error(e):
+                        transient_error = e
                     # Continue with other schools even if one fails
                     continue
             
             if not all_students:
+                if transient_error is not None:
+                    raise ConfigEntryNotReady(
+                        f"Temporary error connecting to Schulmanager Online: {transient_error}"
+                    ) from transient_error
                 _LOGGER.error("No students found across any schools for account %s", email)
                 return False
                 
@@ -165,7 +185,12 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
             all_students = students
             _LOGGER.info("Found %d students for account %s", len(students), email)
         
+    except ConfigEntryNotReady:
+        raise
     except Exception as e:
+        if _is_transient_error(e):
+            _LOGGER.warning("Temporary error connecting to Schulmanager Online: %s", e)
+            raise ConfigEntryNotReady(f"Cannot connect to Schulmanager Online: {e}") from e
         _LOGGER.error("Failed to authenticate or get students: %s", e)
         return False
     

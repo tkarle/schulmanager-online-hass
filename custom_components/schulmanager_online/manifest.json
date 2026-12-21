@@ -2,13 +2,13 @@
   "domain": "schulmanager_online",
   "name": "Schulmanager Online",
   "categories": ["productivity_information"],
-  "codeowners": ["@rwunsch"],
+  "codeowners": ["@tkarle"],
   "config_flow": true,
   "dependencies": [],
-  "documentation": "https://github.com/rwunsch/schulmanager-online-hass",
+  "documentation": "https://github.com/tkarle/schulmanager-online-hass",
   "integration_type": "service",
   "iot_class": "cloud_polling",
-  "issue_tracker": "https://github.com/rwunsch/schulmanager-online-hass/issues",
+  "issue_tracker": "https://github.com/tkarle/schulmanager-online-hass/issues",
   "requirements": [],
-  "version": "2.0.0-beta.1"
+  "version": "2.0.0-beta.2"
 }

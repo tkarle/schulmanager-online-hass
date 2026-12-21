@@ -1,6 +1,8 @@
 # Changelog
 
-## Unreleased
+## 2.0.0-beta.2
+
+This fork prerelease combines [Robert Wunsch's v2.0.0-beta.1](https://github.com/rwunsch/schulmanager-online-hass/releases/tag/v2.0.0-beta.1) with the grades and homework improvements below. It requires Home Assistant 2026.10 or newer.
 
 ### Changed behaviour
 

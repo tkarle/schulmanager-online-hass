@@ -1,12 +1,14 @@
 # Schulmanager Online for Home Assistant
 
-[![Latest release](https://img.shields.io/github/v/release/rwunsch/schulmanager-online-hass)](https://github.com/rwunsch/schulmanager-online-hass/releases)
+[![Latest release](https://img.shields.io/github/v/release/tkarle/schulmanager-online-hass)](https://github.com/tkarle/schulmanager-online-hass/releases)
 [![HACS custom repository](https://img.shields.io/badge/HACS-Custom-orange.svg)](https://hacs.xyz/)
-[![License](https://img.shields.io/github/license/rwunsch/schulmanager-online-hass)](LICENSE)
+[![License](https://img.shields.io/github/license/tkarle/schulmanager-online-hass)](LICENSE)
 
 A custom Home Assistant integration for [Schulmanager Online](https://login.schulmanager-online.de/). It provides timetable, change, homework and exam sensors, calendars, and a bundled Lovelace timetable card. You can connect several accounts in one Home Assistant instance and monitor students from multiple schools.
 
 The extended school dashboard also supports **additional lessons (Zusatzunterricht), hiding individual periods, and replacing lessons with school events through a separate calendar**. These features use separately configured HA templates and dashboard cards. They are documented in the [dashboard extensions guide](documentation/Dashboard_Extensions.md); installing the integration alone does not install that dashboard.
+
+This fork's v2.0 beta builds on [Robert Wunsch's v2.0.0-beta.1](https://github.com/rwunsch/schulmanager-online-hass/releases/tag/v2.0.0-beta.1).
 
 New in v2.0: **two-factor login**, a working login for **several schools** under one e-mail address, homework lists you can tick off, and sensors for unread letters and messages. See the [changelog](CHANGELOG.md).
 
@@ -16,7 +18,7 @@ Home Assistant **2026.10.0 or newer** is required for entry-scoped device regist
 
 [![Schulmanager timetable with a room change, cancellation and exam — synthetic data](documentation/dashboard-gallery/screenshots/02-tagesplan.png)](documentation/dashboard-gallery/README.md)
 
-[Open the dashboard gallery](documentation/dashboard-gallery/README.md) for five copyable Home Assistant examples: a quick overview, day/week lists, local calendar rules, calculated badges, and a complete Monday–Friday timetable grid. The preview images use **entirely fictional data** and show the rendered templates in an offline demo.
+[Open the dashboard gallery](documentation/dashboard-gallery/README.md) for copyable Home Assistant examples, including timetable views and dashboards for grades and homework. The preview images use **entirely fictional data** and show the rendered templates in an offline demo.
 
 ## Feature map
 
@@ -114,7 +116,7 @@ The examples below use placeholder entity IDs. Select the actual IDs created for
 ### HACS
 
 1. In HACS, open **Integrations → ⋮ → Custom repositories**.
-2. Add `https://github.com/rwunsch/schulmanager-online-hass` and choose **Integration**.
+2. Add `https://github.com/tkarle/schulmanager-online-hass` and choose **Integration**.
 3. Download **Schulmanager Online** and restart Home Assistant.
 4. Open **Settings → Devices & services → Add integration**, search for **Schulmanager Online**, and sign in.
 
@@ -252,8 +254,8 @@ Share only reviewed technical excerpts when opening an issue. See [Collecting de
 
 ## Development and support
 
-- [Issues](https://github.com/rwunsch/schulmanager-online-hass/issues)
-- [Releases](https://github.com/rwunsch/schulmanager-online-hass/releases)
+- [Issues](https://github.com/tkarle/schulmanager-online-hass/issues)
+- [Releases](https://github.com/tkarle/schulmanager-online-hass/releases)
 - [Changelog](CHANGELOG.md)
 - [Sensor attribute reference](documentation/Sensors_Documentation.md)
 - [Additional lessons, manual cancellations, and dashboard extensions](documentation/Dashboard_Extensions.md)

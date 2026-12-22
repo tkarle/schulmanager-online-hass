@@ -3,6 +3,14 @@
     "step": {
       "user": {
         "title": "Настройка Schulmanager Online",
+        "description": "Как вы входите в Schulmanager Online?",
+        "menu_options": {
+          "credentials": "E-mail и пароль",
+          "sso": "Школьная учётная запись / единый вход (экспериментально)"
+        }
+      },
+      "credentials": {
+        "title": "Настройка Schulmanager Online",
         "description": "Введите ваши учетные данные Schulmanager Online",
         "data": {
           "email": "Электронная почта",
@@ -43,6 +51,26 @@
         "data": {
           "password": "Пароль"
         }
+      },
+      "sso": {
+        "title": "Вход со школьной учётной записью (экспериментально)",
+        "description": "**Experimental: not yet tested with real single sign-on schools.** For schools that sign in with IServ, Office 365/Microsoft, ID-Broker, VIDIS or logoDIDACT instead of a Schulmanager password.\n\nEnter the name or town of your school to get its direct sign-in link (recommended). Leave the field empty to continue with the general page {start_url}.",
+        "data": {
+          "school": "Название или город школы (необязательно)"
+        }
+      },
+      "sso_school": {
+        "title": "Выберите школу",
+        "data": {
+          "school_id": "Школа"
+        }
+      },
+      "sso_url": {
+        "title": "Вставьте адрес после входа",
+        "description": "**Experimental.**\n\n1. Open in a browser:\n{links}\n2. Sign in with your school account.\n3. After the sign-in, copy the **full address** from the address bar. It contains `#userdevice=`.\n4. Paste it here.\n\nIf the address has no `#userdevice=` after signing in on the general page, go back and search for your school: its direct link asks Schulmanager for that address. Keep the address private, it grants access to your account. Home Assistant only stores the remembered device it contains.",
+        "data": {
+          "url": "Адрес (URL)"
+        }
       }
     },
     "error": {
@@ -52,7 +80,10 @@
       "unknown": "Произошла неожиданная ошибка",
       "timeout": "Connection timeout - please try again",
       "invalid_response": "Received invalid response from server",
-      "invalid_code": "The code was not accepted"
+      "invalid_code": "The code was not accepted",
+      "untrusted_network": "Школа разрешает вход только из доверенных сетей; эта сеть заблокирована",
+      "invalid_sso_url": "Адрес не содержит данных входа (#userdevice=…). После входа скопируйте полный адрес из адресной строки.",
+      "no_schools_found": "Школа не найдена"
     },
     "abort": {
       "already_configured": "Учетная запись уже настроена",
@@ -63,7 +94,8 @@
       "no_students": "Студенты не найдены для этой учетной записи",
       "timeout": "Connection timeout - please try again",
       "invalid_response": "Received invalid response from server",
-      "unknown": "Произошла неожиданная ошибка"
+      "unknown": "Произошла неожиданная ошибка",
+      "sso_account_mismatch": "Этот вход относится к другой учётной записи Schulmanager"
     }
   },
   "options": {
@@ -77,9 +109,21 @@
           "include_exams": "Включить экзамены/тесты",
           "include_letters": "Включить письма/сообщения",
           "include_grades": "Включить оценки (экспериментально)",
+          "include_learning": "Include learning courses",
           "schedule_highlight": "Выделять изменения расписания (использовать эмодзи)",
           "schedule_hide_cancelled_no_highlight": "Скрыть отмены при выключенном выделении",
-          "include_messages": "Include unread messages"
+          "include_messages": "Include unread messages",
+          "excluded_subjects": "Исключить предметы из расписания (сокращения через запятую)",
+          "include_sick_notes": "Load sick notes (sensitive)",
+          "include_classbook": "Load class book entries (sensitive)",
+          "include_absences": "Load absence statistics (sensitive)"
+        },
+        "data_description": {
+          "include_learning": "Shows the number of new learning units per course. Only the course list and the new-unit counts are read; a unit is never opened, so nothing is marked as seen.",
+          "excluded_subjects": "Уроки этих предметов (сокращение или название, например \"Ku, Mu\") исключаются из всех сенсоров расписания, календарей и get_schedule. Оставьте пустым, чтобы показывать все.",
+          "include_sick_notes": "Loads your children's sick notes from Schulmanager into Home Assistant: a \"Sick Today\" binary sensor and a \"Sick Notes\" calendar. These are health data about your child. Home Assistant stores them in its history database and in backups, and every Home Assistant user can see them. Off by default.",
+          "include_classbook": "Loads your children's class book entries (for example remarks on behaviour) into Home Assistant: a \"Class Book\" calendar, a counter for the school year and the event schulmanager_online_classbook_new with the entry text. These are sensitive data about your child. Home Assistant stores them in its history database and in backups, and every Home Assistant user can see them. Off by default.",
+          "include_absences": "Loads your children's absence totals for the school year (days and lessons, excused and unexcused) into Home Assistant as an \"Absences\" sensor. These are sensitive data about your child. Home Assistant stores them in its history database and in backups, and every Home Assistant user can see them. Off by default."
         }
       }
     }
@@ -96,12 +140,179 @@
     "clear_debug": {
       "name": "Очистить файлы отладки",
       "description": "Удаляет файлы отладки, сохраненные интеграцией на хосте."
+    },
+    "get_schedule": {
+      "name": "Получить расписание",
+      "description": "Возвращает структурированный недельный план (уроки по дням, учебные часы, изменения), который уже есть у интеграции, например для Stundenplan Card. Не обращается к Schulmanager.",
+      "fields": {
+        "config_entry_id": {
+          "name": "Запись конфигурации",
+          "description": "Только ученики этой записи Schulmanager."
+        },
+        "student_id": {
+          "name": "ID ученика",
+          "description": "Только этот ученик."
+        }
+      }
     }
   },
   "issues": {
     "school_login_failed": {
       "title": "Login failed at {school}",
       "description": "{school} rejected the saved password. The other schools of this account keep working.\n\nEach school can have its own password. Set the same password for all schools of the account in Schulmanager, then open the integration and choose **Reconfigure**."
+    },
+    "school_untrusted_network": {
+      "title": "{school} блокирует вход из этой сети",
+      "description": "{school} принимает входы в Schulmanager только из доверенных сетей, и сеть этого Home Assistant к ним не относится. Это настройка школы, а не неверный пароль.\n\nИнтеграция продолжает повторять попытки в спокойном темпе. Попросите школу разрешить вход из вашей сети или запустите Home Assistant в сети, которую принимает школа."
+    }
+  },
+  "entity": {
+    "sensor": {
+      "school_start": {
+        "name": "Начало уроков"
+      },
+      "school_end": {
+        "name": "Конец уроков"
+      },
+      "lesson_current": {
+        "name": "Текущий урок"
+      },
+      "lesson_next": {
+        "name": "Следующий урок"
+      },
+      "lessons_today": {
+        "name": "Уроки сегодня"
+      },
+      "lessons_changes_today": {
+        "name": "Изменения сегодня"
+      },
+      "lessons_tomorrow": {
+        "name": "Уроки завтра"
+      },
+      "lessons_next_school_day": {
+        "name": "Уроки в следующий учебный день"
+      },
+      "lessons_this_week": {
+        "name": "Уроки на этой неделе"
+      },
+      "lessons_next_week": {
+        "name": "Уроки на следующей неделе"
+      },
+      "changes_detected": {
+        "name": "Обнаружены изменения"
+      },
+      "homework_due_today": {
+        "name": "Домашние задания на сегодня"
+      },
+      "homework_due_tomorrow": {
+        "name": "Домашние задания на завтра"
+      },
+      "homework_overdue": {
+        "name": "Просроченные домашние задания"
+      },
+      "homework_upcoming": {
+        "name": "Предстоящие домашние задания"
+      },
+      "homework_overview": {
+        "name": "Обзор домашних заданий"
+      },
+      "exams_today": {
+        "name": "Контрольные сегодня"
+      },
+      "exams_this_week": {
+        "name": "Контрольные на этой неделе"
+      },
+      "exams_next_week": {
+        "name": "Контрольные на следующей неделе"
+      },
+      "exams_upcoming": {
+        "name": "Предстоящие контрольные"
+      },
+      "grades_average_subject": {
+        "name": "Средний балл {subject}"
+      },
+      "grades_overall_average": {
+        "name": "Общий средний балл"
+      },
+      "grades_overview": {
+        "name": "Обзор оценок"
+      },
+      "unread_letters": {
+        "name": "Непрочитанные письма"
+      },
+      "unread_messages": {
+        "name": "Непрочитанные сообщения"
+      },
+      "unread_letters_school": {
+        "name": "Непрочитанные письма {school}"
+      },
+      "unread_messages_school": {
+        "name": "Непрочитанные сообщения {school}"
+      },
+      "next_parent_teacher_meeting": {
+        "name": "Next Parent-Teacher Meeting"
+      },
+      "new_learning_units": {
+        "name": "New Learning Units"
+      },
+      "classbook_entries": {
+        "name": "Class Book Entries"
+      },
+      "absences": {
+        "name": "Absences"
+      }
+    },
+    "calendar": {
+      "schedule": {
+        "name": "Уроки"
+      },
+      "homework": {
+        "name": "Домашние задания"
+      },
+      "exams": {
+        "name": "Контрольные"
+      },
+      "school_calendar": {
+        "name": "Школьный календарь"
+      },
+      "parent_teacher_meetings": {
+        "name": "Parent-Teacher Meetings"
+      },
+      "sick_notes": {
+        "name": "Sick Notes"
+      },
+      "classbook": {
+        "name": "Class Book"
+      }
+    },
+    "todo": {
+      "homework_list": {
+        "name": "Список домашних заданий"
+      }
+    },
+    "binary_sensor": {
+      "school_today": {
+        "name": "Школа сегодня"
+      },
+      "holiday": {
+        "name": "Каникулы"
+      },
+      "schedule_changed": {
+        "name": "Расписание изменено"
+      },
+      "sick_today": {
+        "name": "Sick Today"
+      }
+    },
+    "button": {
+      "refresh": {
+        "name": "Обновить"
+      }
+    }
+  },
+  "exceptions": {
+    "config_entry_not_loaded": {
+      "message": "Запись Schulmanager {entry_id} не загружена."
     }
   }
 }

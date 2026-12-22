@@ -1,8 +1,8 @@
 """API client for Schulmanager Online."""
 from __future__ import annotations
 
-import asyncio
 import base64
+import json
 import logging
 import re
 from datetime import date, datetime, timedelta
@@ -17,7 +17,7 @@ from .const import (
     DEVICE_LOGIN_URL,
     LOGIN_URL,
 )
-from .bundle import BundleDetectionError, detect_bundle_version
+from .bundle import BundleVersionCache, detect_bundle_version, shared_bundle_cache
 from .grades_utils import (
     build_grades_payload,
     final_grade_types,
@@ -34,6 +34,14 @@ _LOGGER = logging.getLogger(__name__)
 RETRYABLE_LOGIN_STATUSES = frozenset({408, 429, 500, 502, 503, 504})
 RELOGIN_MIN_TOKEN_AGE = timedelta(seconds=60)
 FORBIDDEN_CONFIRMED_WINDOW = timedelta(hours=1)
+# A refused availability read (get-active-modules / get-settings) is not asked again for this long.
+AVAILABILITY_REFUSAL_WINDOW = timedelta(hours=24)
+# Availability reads never log in: with less token lifetime than this they are skipped.
+AVAILABILITY_MIN_TOKEN_LIFETIME = timedelta(minutes=5)
+# After the school refused a login from this network, no login is sent for this long.
+UNTRUSTED_NETWORK_BACKOFF = timedelta(minutes=60)
+# A refused optional read (letters, unread counts) is not asked again for this long.
+OPTIONAL_REFUSAL_WINDOW = timedelta(hours=6)
 # Lists the grading-information answer always contains (the web client reads them unguarded).
 GRADING_INFORMATION_LISTS = ("courses", "indiviualGrades", "gradingEvents", "finalGrades")
 # UI state the web client reports with its model requests on a student's grade page.
@@ -47,6 +55,34 @@ def valid_api_status(value: Any) -> Optional[int]:
     is never taken over.
     """
     return value if type(value) is int and 100 <= value <= 599 else None
+
+
+def jwt_payload(token: str) -> Optional[Dict[str, Any]]:
+    """Payload of an unverified JWT, or None when ``token`` is no plausible JWT.
+
+    Only the structure is checked (three base64url parts, JSON object payload);
+    the signature is the server's business.
+    """
+    parts = token.split(".")
+    if len(parts) != 3 or not all(parts) or len(token) > 8192:
+        return None
+    try:
+        raw = parts[1] + "=" * (-len(parts[1]) % 4)
+        payload = json.loads(base64.urlsafe_b64decode(raw.encode("ascii")))
+    except (ValueError, UnicodeError):
+        return None
+    return payload if isinstance(payload, dict) else None
+
+
+def jwt_expiry(payload: Dict[str, Any]) -> Optional[datetime]:
+    """``exp`` of a JWT payload as local time, or None when it has no usable ``exp``."""
+    exp = payload.get("exp")
+    if isinstance(exp, bool) or not isinstance(exp, (int, float)):
+        return None
+    try:
+        return datetime.fromtimestamp(exp)
+    except (OverflowError, OSError, ValueError):
+        return None
 
 
 class SchulmanagerAPIError(Exception):
@@ -89,6 +125,44 @@ class SchulmanagerTwoFactorError(SchulmanagerAuthError):
         super().__init__("Login needs a two-factor code")
         self.reason = "two_factor_required"
         self.method = method
+
+
+def untrusted_network_error() -> SchulmanagerAPIError:
+    """The school blocks logins from this network (HTTP 403 with ``untrustedNetwork``).
+
+    Not a credential problem: no reauth flow, retried slowly like a connection error.
+    """
+    return SchulmanagerAPIError(
+        "Login blocked: the school does not accept logins from this network",
+        reason="untrusted_network", retryable=True, api_status=403,
+    )
+
+
+async def _is_untrusted_network(response: Any) -> bool:
+    """True for a 403 login answer whose JSON says ``untrustedNetwork: true``."""
+    if response.status != 403:
+        return False
+    try:
+        data = await response.json()
+    except (ValueError, aiohttp.ContentTypeError):
+        return False
+    return isinstance(data, dict) and data.get("untrustedNetwork") is True
+
+
+def _device_rejected(data: Any) -> bool:
+    """An explicit answer that the remembered device is invalid, revoked or unknown."""
+    if not isinstance(data, dict):
+        return False
+    for key in ("code", "error", "message", "reason"):
+        value = data.get(key)
+        if not isinstance(value, str):
+            continue
+        text = re.sub(r"[^a-z]", "", value.lower())
+        if "device" in text and any(
+            word in text for word in ("invalid", "revoked", "unknown", "notfound", "expired")
+        ):
+            return True
+    return False
 
 
 def is_temporary_connection_error(error: Exception) -> bool:
@@ -145,11 +219,11 @@ class SchulmanagerAPI:
         self.token: Optional[str] = None
         self.token_expires: Optional[datetime] = None
         self.user_data: Dict[str, Any] = {}
-        self.bundle_version: Optional[str] = None
-        self.bundle_version_expires: Optional[datetime] = None
-        self.bundle_version_source = "not_detected"
-        self.last_successful_bundle_version: Optional[str] = None
-        self._bundle_lock = asyncio.Lock()
+        # bundleVersion: shared by all clients of this HTTP session (one per HA instance).
+        self._bundle: BundleVersionCache = shared_bundle_cache(session)
+        # Successful logins (password or remembered device) and token renewals of this client.
+        self.login_count = 0
+        self.token_renewals = 0
         # Multi-school support
         self.institution_id: Optional[int] = None
         self.user_id: Optional[int] = None
@@ -166,6 +240,16 @@ class SchulmanagerAPI:
         # whose 403 already survived a fresh login. Nested 401 is never futile.
         self._token_issued: Optional[datetime] = None
         self._forbidden_confirmed: Dict[Any, datetime] = {}
+        # login_count of the login an HTTP-level 401/403 survived (see _http_relogin_is_futile).
+        self._http_refused_login: Optional[int] = None
+        # Availability parts ("active_modules", "settings") refused with 401/403, and when.
+        self._availability_refused: Dict[str, datetime] = {}
+        # Set while the school blocks logins from this network; cleared by a login.
+        self.untrusted_network = False
+        # Until then no login is sent: the cached refusal is raised instead.
+        self.untrusted_until: Optional[datetime] = None
+        # Optional reads (letters, unread counts) refused with 403, and when.
+        self._optional_refused: Dict[str, datetime] = {}
 
     @staticmethod
     def _http_reason(status: int) -> str:
@@ -191,6 +275,20 @@ class SchulmanagerAPI:
             for i, item in enumerate(results)
             if isinstance(item, dict) and item.get("status") in (401, 403)
         ]
+
+    def _http_relogin_is_futile(self) -> bool:
+        """An HTTP 401/403 that survived a fresh login gets no other one for a while.
+
+        At most one re-login per token: once the refusal came back right after a
+        re-login, logging in again is futile until that token is
+        RELOGIN_MIN_TOKEN_AGE old.
+        """
+        return (
+            self._http_refused_login is not None
+            and self._http_refused_login == self.login_count
+            and self._token_issued is not None
+            and datetime.now() - self._token_issued < RELOGIN_MIN_TOKEN_AGE
+        )
 
     def _relogin_is_futile(self, rejections: list) -> bool:
         if not rejections or any(code != 403 for _, code in rejections):
@@ -228,11 +326,19 @@ class SchulmanagerAPI:
         """
         if self._auth_rejected:
             raise SchulmanagerAuthError("Login skipped, credentials were rejected")
+        if self.untrusted_blocked:
+            # The school refused this network a moment ago; asking again cannot help.
+            self.untrusted_network = True
+            raise untrusted_network_error()
         try:
             if two_factor_code is None and self.user_device and await self._login_with_device(
                 institution_id=institution_id, user_id=user_id
             ):
                 return
+            if not self.password:
+                # Single sign-on entry: only its device can log in. A revoked device
+                # needs a new sign-in (reauth); a password login is never sent.
+                raise SchulmanagerAuthError("No password: sign in with the school account again")
             await self._login(
                 institution_id=institution_id,
                 user_id=user_id,
@@ -252,6 +358,11 @@ class SchulmanagerAPI:
             _LOGGER.error("Schulmanager login was rejected (invalid_auth)")
             raise
         except SchulmanagerAPIError as err:
+            if err.reason == "untrusted_network":
+                self.untrusted_network = True
+                self.untrusted_until = datetime.now() + UNTRUSTED_NETWORK_BACKOFF
+                self.token = None
+                self.token_expires = None
             _LOGGER.error("%s", err)
             raise
         except Exception as err:
@@ -261,6 +372,11 @@ class SchulmanagerAPI:
             raise SchulmanagerAPIError(
                 message, reason=reason, retryable=is_temporary_connection_error(err)
             ) from None
+
+    @property
+    def untrusted_blocked(self) -> bool:
+        """True while a recent untrusted-network refusal suppresses new logins."""
+        return self.untrusted_until is not None and datetime.now() < self.untrusted_until
 
     async def _reauthenticate(self) -> None:
         """Log in again as the same school account."""
@@ -281,11 +397,24 @@ class SchulmanagerAPI:
         """Log in with the remembered device; False if it was revoked."""
         payload = {"device": self.user_device, "reason": "detected-logged-out"}
         async with self.session.post(DEVICE_LOGIN_URL, json=payload) as response:
+            if await _is_untrusted_network(response):
+                # The device is fine; the network is blocked. Keep the device.
+                raise untrusted_network_error()
             if 400 <= response.status < 500 and response.status not in RETRYABLE_LOGIN_STATUSES:
-                # 401 means revoked. Any other refusal must not become a dead end either.
-                _LOGGER.warning("Schulmanager no longer accepts the remembered device")
-                self._set_user_device(None)
-                return False
+                # Only 401 or an explicit answer says the device is gone. Any other 4xx
+                # is treated as temporary: the device may be the only credential (SSO).
+                try:
+                    body = await response.json()
+                except (ValueError, aiohttp.ContentTypeError):
+                    body = None
+                if response.status == 401 or _device_rejected(body):
+                    _LOGGER.warning("Schulmanager no longer accepts the remembered device")
+                    self._set_user_device(None)
+                    return False
+                raise SchulmanagerAPIError(
+                    f"Device login failed (HTTP {response.status})",
+                    reason="device_refused", retryable=True,
+                )
             if response.status != 200:
                 raise SchulmanagerAPIError(
                     f"Device login failed (HTTP {response.status})",
@@ -339,6 +468,8 @@ class SchulmanagerAPI:
             payload["mobileApp"] = True
 
         async with self.session.post(LOGIN_URL, json=payload) as response:
+            if await _is_untrusted_network(response):
+                raise untrusted_network_error()
             if response.status in (401, 403):
                 raise SchulmanagerAuthError(f"Login failed (HTTP {response.status})")
             if response.status != 200:
@@ -380,9 +511,18 @@ class SchulmanagerAPI:
         user = data.get("user")
         self.user_data = user if isinstance(user, dict) else {}
         self._token_issued = datetime.now()
-        self.token_expires = self._token_issued + timedelta(hours=1)
+        # The JWT's own expiry when it has one (as for a renewed token), else one hour.
+        payload = jwt_payload(self.token) if isinstance(self.token, str) else None
+        expires = jwt_expiry(payload) if payload is not None else None
+        self.token_expires = (
+            expires if expires is not None and expires > self._token_issued
+            else self._token_issued + timedelta(hours=1)
+        )
+        self.login_count += 1
         self.user_id = user_id
         self.two_factor_required = False
+        self.untrusted_network = False
+        self.untrusted_until = None
 
         if institution_id is not None:
             self.institution_id = institution_id
@@ -415,39 +555,68 @@ class SchulmanagerAPI:
         """Discover from the public app; raise on failure, never return a fallback."""
         return await detect_bundle_version(self.session, API_BASE_URL + "/")
 
-    async def _ensure_bundle_version(self) -> str:
-        """Cache discovery for one hour; retry failed discovery after five minutes.
+    @property
+    def bundle_version(self) -> Optional[str]:
+        return self._bundle.version
 
-        Keep the last API-confirmed version if discovery fails, otherwise retain
-        the previous detected value or use the historical emergency fallback.
-        The source field explicitly distinguishes all three cases. This cache is
-        per API instance, in memory, and serialized to avoid duplicate discovery.
+    @bundle_version.setter
+    def bundle_version(self, value: Optional[str]) -> None:
+        self._bundle.version = value
+
+    @property
+    def bundle_version_source(self) -> str:
+        return self._bundle.source
+
+    @property
+    def last_successful_bundle_version(self) -> Optional[str]:
+        return self._bundle.last_successful
+
+    @last_successful_bundle_version.setter
+    def last_successful_bundle_version(self, value: Optional[str]) -> None:
+        self._bundle.last_successful = value
+
+    async def _ensure_bundle_version(self) -> str:
+        """The shared bundleVersion: discovered once, again only after a rejection.
+
+        Discovery failure falls back to the last API-confirmed version, then the
+        previous detected value, then the historical emergency value; the source
+        field distinguishes them. See ``BundleVersionCache``.
         """
-        async with self._bundle_lock:
-            if (self.bundle_version and self.bundle_version_expires and
-                    datetime.now() < self.bundle_version_expires):
-                return self.bundle_version
-            try:
-                version = await self._detect_bundle_version()
-            except BundleDetectionError as err:
-                version = self.last_successful_bundle_version or self.bundle_version or "3505280ee7"
-                if self.last_successful_bundle_version:
-                    self.bundle_version_source = "last_api_success"
-                elif self.bundle_version:
-                    self.bundle_version_source = "previous_detection"
-                else:
-                    self.bundle_version_source = "emergency_fallback"
-                self.bundle_version_expires = datetime.now() + timedelta(minutes=5)
-                _LOGGER.warning(
-                    "bundleVersion discovery failed (%s); using %s, retry discovery in 5 minutes",
-                    err, self.bundle_version_source,
-                )
-            else:
-                self.bundle_version_source = "detected"
-                self.bundle_version_expires = datetime.now() + timedelta(hours=1)
-                _LOGGER.debug("Detected bundleVersion from public app")
-            self.bundle_version = version
-            return version
+        return await self._bundle.get(self._detect_bundle_version)
+
+    def adopt_renewed_token(self, response: Any, sent_token: Optional[str] = None) -> None:
+        """Take over a token the server renewed in ``x-new-bearer-token``.
+
+        ``sent_token`` is the token the request was sent with. When the client holds
+        another token by now (a login while the request was under way), the late
+        renewal belongs to the old session and is ignored.
+
+        Only a plausible JWT whose payload is a JSON object is accepted; its ``exp``
+        sets the expiry, otherwise one hour from now (as after a login). The token
+        itself is never logged. Not verified against the live server: without the
+        header nothing changes.
+        """
+        headers = getattr(response, "headers", None)
+        try:
+            token = headers.get("x-new-bearer-token") if headers is not None else None
+        except Exception:  # noqa: BLE001 - an odd header container is no renewal
+            return
+        if not isinstance(token, str) or token == self.token or not self.token:
+            return
+        if sent_token is not None and sent_token != self.token:
+            return
+        payload = jwt_payload(token)
+        if payload is None:
+            _LOGGER.debug("Ignoring a renewed token that is not a JWT")
+            return
+        expires = jwt_expiry(payload)
+        now = datetime.now()
+        if expires is not None and expires <= now:
+            return
+        self.token = token
+        self.token_expires = expires or now + timedelta(hours=1)
+        self.token_renewals += 1
+        _LOGGER.debug("Server renewed the session token")
 
     @staticmethod
     def _response_statuses(data: Any) -> list:
@@ -478,19 +647,38 @@ class SchulmanagerAPI:
                     return True
         return False
 
-    async def _make_api_call(self, requests: List[Dict[str, Any]]) -> Dict[str, Any]:
+    async def _make_api_call(
+        self,
+        requests: List[Dict[str, Any]],
+        *,
+        relogin: bool = True,
+        ensure_session: Optional[bool] = None,
+    ) -> Dict[str, Any]:
         """Call once, then retry at most once for auth or explicit version rejection.
 
         HTTP and nested 401/403 share one retry budget. Logs contain status/counts
         only: no authorization headers, student objects or server response bodies.
+
+        With ``relogin=False`` (optional reads such as module availability) a 401/403
+        never leads to a login: an HTTP-level refusal raises ``access_denied`` and
+        nested refusals are returned for the caller to classify per result. A login
+        can need a two-factor code, so it must never be spent on an optional read.
+
+        ``ensure_session`` (default: same as ``relogin``) renews an expired or missing
+        session before the call, the same login every refresh needs anyway.
         """
-        await self._ensure_authenticated()
+        if relogin if ensure_session is None else ensure_session:
+            await self._ensure_authenticated()
+        relogged = False
         for attempt in range(2):
             version = await self._ensure_bundle_version()
             payload = {"bundleVersion": version, "requests": requests}
-            headers = {"Authorization": f"Bearer {self.token}"}
+            sent_token = self.token
+            headers = {"Authorization": f"Bearer {sent_token}"}
             async with self.session.post(CALLS_URL, json=payload, headers=headers) as response:
                 status = response.status
+                if status < 400:
+                    self.adopt_renewed_token(response, sent_token)
                 try:
                     data = await response.json()
                 except (ValueError, aiohttp.ContentTypeError):
@@ -511,24 +699,38 @@ class SchulmanagerAPI:
             # only appears inside a 200 answer is a module permission; re-logging in
             # for it is skipped right after a login and while one is confirmed.
             rejections = self._nested_rejections(data, requests)
-            relogin = auth_rejected and not (
-                status == 200 and self._relogin_is_futile(rejections)
+            needs_login = relogin and auth_rejected and not (
+                (status == 200 and self._relogin_is_futile(rejections))
+                or (status in (401, 403) and self._http_relogin_is_futile())
             )
-            if (relogin or version_rejected) and attempt == 0:
+            # A retry for a rejected version only helps with a different version; discovery
+            # runs again only when due (see BundleVersionCache).
+            new_version = False
+            if version_rejected:
+                self._bundle.invalidate(version)
+                new_version = await self._ensure_bundle_version() != version
+            if (needs_login or new_version) and attempt == 0:
                 _LOGGER.warning(
                     "API rejected %s; refreshing and retrying once",
-                    "authentication" if relogin else "bundleVersion",
+                    "authentication" if needs_login else "bundleVersion",
                 )
-                # Keep last successful value available if public discovery is down.
-                self.bundle_version_expires = None
-                if relogin:
+                if needs_login:
                     self.token = None
                     self.token_expires = None
                     await self._reauthenticate()
+                    relogged = True
                 continue
+            if not relogin and status == 200 and auth_rejected and not version_rejected:
+                # Nested refusals of an optional read: each result is classified by the caller.
+                if not isinstance(data, dict):
+                    raise SchulmanagerAPIError("API response is not an object")
+                return data
             if status != 200 or auth_rejected or version_rejected:
                 # Login worked a moment ago, so a remaining 401/403 is a module or
                 # school permission problem, never a reason to ask for new credentials.
+                if status in (401, 403) and relogged:
+                    # The HTTP refusal survived the fresh login: no more logins for it a while.
+                    self._http_refused_login = self.login_count
                 if auth_rejected and status == 200 and attempt == 1:
                     # Nested 403 survived a fresh login: skip further re-logins for a while.
                     for key, code in rejections:
@@ -536,9 +738,17 @@ class SchulmanagerAPI:
                             self._forbidden_confirmed[key] = datetime.now()
                 # Use both envelopes for diagnostics, as with auth detection above.
                 nested_codes = {code for code in safe_statuses if code in (401, 403)}
+                if not relogin and status == 401:
+                    # The session is gone, not the module: an optional read is tried
+                    # again at its next interval and keeps its data meanwhile.
+                    reason = "no_session"
+                elif auth_rejected:
+                    reason = "access_denied"
+                else:
+                    reason = self._http_reason(status)
                 raise SchulmanagerAPIError(
                     f"API request rejected (HTTP {status}, nested HTTP statuses {safe_statuses})",
-                    reason="access_denied" if auth_rejected else self._http_reason(status),
+                    reason=reason,
                     api_status=(
                         status if status != 200
                         else nested_codes.pop() if len(nested_codes) == 1 else None
@@ -547,7 +757,7 @@ class SchulmanagerAPI:
             if not isinstance(data, dict):
                 raise SchulmanagerAPIError("API response is not an object")
             if statuses and all(code == 200 for code in statuses):
-                self.last_successful_bundle_version = version
+                self._bundle.confirm(version)
             return data
         raise SchulmanagerAPIError("API retry budget exhausted")
 
@@ -696,8 +906,6 @@ class SchulmanagerAPI:
             
         except SchulmanagerAPIError:
             raise
-        except SchulmanagerAPIError:
-            raise
         except Exception as err:
             reason = failure_reason(err)
             raise SchulmanagerAPIError(
@@ -707,8 +915,8 @@ class SchulmanagerAPI:
     async def get_schedule(
         self, 
         student_id: int, 
-        start_date: datetime.date, 
-        end_date: datetime.date
+        start_date: date,
+        end_date: date
     ) -> Dict[str, Any]:
         """Get schedule for a student."""
         
@@ -742,8 +950,6 @@ class SchulmanagerAPI:
             response = await self._make_api_call(requests)
             schedule_data = self._unwrap_result(response, 0, "schedule", "lessons")
 
-            # Extract lessons from the data field
-            data = schedule_data.get("data")
             lessons = extract_items(schedule_data, "lessons") or []
             
             _LOGGER.info("Found %d lessons", len(lessons))
@@ -895,51 +1101,79 @@ class SchulmanagerAPI:
     async def get_module_availability(self) -> Dict[str, Any]:
         """The school's active modules and release settings, as the web client loads them.
 
-        Two independent calls, so a refused settings call never hides the module list:
+        One batched call with two independent results, so a refused settings result
+        never hides the module list:
 
         * ``main/get-active-modules`` -> ``active_modules`` (frozenset of names, or None)
-        * ``get-settings`` -> ``settings`` (``{module: {setting: value}}``, or None).
+        * ``main/get-settings`` -> ``settings`` (``{module: {setting: value}}``, or None).
           The module name it is sent under is not significant for the answer
-          (observed identical for ``grades`` and ``classbook``); ``main`` is tried
-          first and ``classbook`` second.
+          (observed identical for ``grades`` and ``classbook``). Only when ``main``
+          fails for another reason than a refusal is ``classbook`` asked once.
 
-        Each part is None when its call failed or answered something unusable, and
-        ``errors`` names the failure category per part. Never raises for a refused
-        call: unknown availability must not stop the refresh.
+        These reads are optional and never log in: a refusal (401/403) leaves the part
+        unknown and is remembered for ``AVAILABILITY_REFUSAL_WINDOW``, during which the
+        part is not asked again; without a valid session nothing is sent. Each part is
+        None when it could not be read, and ``errors`` names the failure category per
+        part. Never raises: unknown availability must not stop the refresh.
         """
         result: Dict[str, Any] = {"active_modules": None, "settings": None, "errors": {}}
+        now = datetime.now()
+        parts = {
+            "active_modules": {"moduleName": "main", "endpointName": "get-active-modules"},
+            "settings": {"moduleName": "main", "endpointName": "get-settings"},
+        }
+        for part in list(parts):
+            refused = self._availability_refused.get(part)
+            if refused is not None and now - refused < AVAILABILITY_REFUSAL_WINDOW:
+                result["errors"][part] = "access_denied"
+                del parts[part]
+        if not parts:
+            return result
+        if not self.token or not self.token_expires or (
+            self.token_expires - now < AVAILABILITY_MIN_TOKEN_LIFETIME
+        ):
+            for part in parts:
+                result["errors"][part] = "no_session"
+            return result
+
+        names = list(parts)
         try:
-            response = await self._make_api_call(
-                [{"moduleName": "main", "endpointName": "get-active-modules"}]
-            )
-            result["active_modules"] = parse_active_modules(
-                self._result_data(response, 0, "modules", list)
-            )
-            if result["active_modules"] is None:
-                result["errors"]["active_modules"] = "invalid_response"
-        except SchulmanagerAuthError:
-            raise
+            response = await self._make_api_call(list(parts.values()), relogin=False)
         except Exception as err:  # noqa: BLE001 - classified, never raised
-            result["errors"]["active_modules"] = failure_reason(err)
-            if is_temporary_connection_error(err):
-                # The connection is down: the second call would only add a timeout.
-                result["errors"]["settings"] = failure_reason(err)
-                return result
-        for module in ("main", "classbook"):
+            reason = failure_reason(err)
+            for part in names:
+                result["errors"][part] = reason
+                if reason == "access_denied":
+                    self._availability_refused[part] = now
+            return result
+
+        for index, part in enumerate(names):
+            try:
+                if part == "active_modules":
+                    modules = parse_active_modules(self._result_data(response, index, "modules", list))
+                    if modules is None:
+                        raise SchulmanagerAPIError("modules: invalid payload", reason="invalid_response")
+                    result["active_modules"] = modules
+                else:
+                    result["settings"] = self._result_data(response, index, "settings", dict)
+                self._availability_refused.pop(part, None)
+            except Exception as err:  # noqa: BLE001 - classified, never raised
+                result["errors"][part] = failure_reason(err)
+                if failure_reason(err) == "access_denied":
+                    self._availability_refused[part] = now
+
+        if result["errors"].get("settings") not in (None, "access_denied"):
+            # main did not answer for another reason: the classbook variant once, no login.
             try:
                 response = await self._make_api_call(
-                    [{"moduleName": module, "endpointName": "get-settings"}]
+                    [{"moduleName": "classbook", "endpointName": "get-settings"}], relogin=False
                 )
-                settings = self._result_data(response, 0, "settings", dict)
-                result["settings"] = settings
+                result["settings"] = self._result_data(response, 0, "settings", dict)
                 result["errors"].pop("settings", None)
-                break
-            except SchulmanagerAuthError:
-                raise
             except Exception as err:  # noqa: BLE001 - classified, never raised
                 result["errors"]["settings"] = failure_reason(err)
-                if is_temporary_connection_error(err):
-                    break
+                if failure_reason(err) == "access_denied":
+                    self._availability_refused["settings"] = now
         return result
 
     @staticmethod
@@ -954,7 +1188,7 @@ class SchulmanagerAPI:
             },
         }
 
-    async def get_exams(self, student_id: int, start_date: datetime.date, end_date: datetime.date) -> Dict[str, Any]:
+    async def get_exams(self, student_id: int, start_date: date, end_date: date) -> Dict[str, Any]:
         """Get exams/tests for a student in a date range."""
         requests = [
             {
@@ -998,16 +1232,20 @@ class SchulmanagerAPI:
             }
         ]
         
+        self._raise_if_optional_refused("letters")
         try:
-            response = await self._make_api_call(requests)
+            response = await self._make_api_call(requests, relogin=False, ensure_session=True)
             # The second response is the letters; the first only probes notifications.
-            letters_data = self._unwrap_result(response, 1, "letters")
+            letters_data = self._optional_result(
+                "letters", lambda: self._unwrap_result(response, 1, "letters")
+            )
             
             _LOGGER.debug("Found %d letters", len(letters_data.get("data", [])))
             
             return letters_data
             
-        except SchulmanagerAPIError:
+        except SchulmanagerAPIError as err:
+            self._remember_optional_refusal("letters", err)
             raise
         except Exception as err:
             reason = failure_reason(err)
@@ -1017,17 +1255,51 @@ class SchulmanagerAPI:
 
     async def get_unread_letters(self) -> List[Dict[str, Any]]:
         """Letters the school marks as unread; reading the list does not open them."""
-        response = await self._make_api_call(
-            [{"moduleName": "letters", "endpointName": "get-unread-letters-for-widget"}]
+        return await self._optional_read(
+            "unread_letters",
+            {"moduleName": "letters", "endpointName": "get-unread-letters-for-widget"},
+            "unread letters", list,
         )
-        return self._result_data(response, 0, "unread letters", list)
 
     async def get_unread_message_count(self) -> int:
         """Number of unread messenger messages; no message content is requested."""
-        response = await self._make_api_call(
-            [{"moduleName": "messenger", "endpointName": "count-new-messages"}]
+        return await self._optional_read(
+            "unread_messages",
+            {"moduleName": "messenger", "endpointName": "count-new-messages"},
+            "unread messages", int,
         )
-        return self._result_data(response, 0, "unread messages", int)
+
+    # Optional reads: modules a school may not have booked (messenger, letters). A
+    # refusal never leads to a new login, and a 403 is not asked again for
+    # OPTIONAL_REFUSAL_WINDOW; meanwhile the remembered refusal is raised unchanged.
+
+    def _raise_if_optional_refused(self, part: str) -> None:
+        refused = self._optional_refused.get(part)
+        if refused is not None and datetime.now() - refused < OPTIONAL_REFUSAL_WINDOW:
+            raise SchulmanagerAPIError(
+                f"{part}: refused earlier, not asked again yet",
+                reason="access_denied", api_status=403,
+            )
+
+    def _remember_optional_refusal(self, part: str, err: Exception) -> None:
+        if failure_reason(err) == "access_denied" and failure_api_status(err) == 403:
+            self._optional_refused[part] = datetime.now()
+
+    def _optional_result(self, part: str, read: Callable[[], Any]) -> Any:
+        value = read()
+        self._optional_refused.pop(part, None)
+        return value
+
+    async def _optional_read(self, part: str, request: Dict[str, Any], label: str, kind: type) -> Any:
+        self._raise_if_optional_refused(part)
+        try:
+            response = await self._make_api_call([request], relogin=False, ensure_session=True)
+            return self._optional_result(
+                part, lambda: self._result_data(response, 0, label, kind)
+            )
+        except SchulmanagerAPIError as err:
+            self._remember_optional_refusal(part, err)
+            raise
 
     async def get_letter_details(self, letter_id: int, student_id: int) -> Dict[str, Any]:
         """Get detailed information for a specific letter including attachments."""

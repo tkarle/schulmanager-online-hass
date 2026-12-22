@@ -8,11 +8,19 @@ A custom Home Assistant integration for [Schulmanager Online](https://login.schu
 
 The extended school dashboard also supports **additional lessons (Zusatzunterricht), hiding individual periods, and replacing lessons with school events through a separate calendar**. These features use separately configured HA templates and dashboard cards. They are documented in the [dashboard extensions guide](documentation/Dashboard_Extensions.md); installing the integration alone does not install that dashboard.
 
-This fork's v2.0 beta builds on [Robert Wunsch's v2.0.0-beta.1](https://github.com/rwunsch/schulmanager-online-hass/releases/tag/v2.0.0-beta.1).
+This fork's v2.0 beta builds on [Robert Wunsch's v2.0.0-beta.3](https://github.com/rwunsch/schulmanager-online-hass/releases/tag/v2.0.0-beta.3).
 
 New in v2.0: **two-factor login**, a working login for **several schools** under one e-mail address, homework lists you can tick off, and sensors for unread letters and messages. See the [changelog](CHANGELOG.md).
 
 Home Assistant **2026.10.0 or newer** is required for entry-scoped device registry APIs. Existing device/entity identifiers and calendar behavior are retained. See the [maintenance notes](documentation/Maintenance_2026-10.md) for bundle discovery, fallback policy and migration details.
+
+## Timetable card
+
+For a ready-made week view, the [Stundenplan Card](https://github.com/fabel-smith/stundenplan-card) by @fabel-smith works with Home Assistant timetables, and its [Stundenplan Suite](https://github.com/fabel-smith/stundenplan-suite) prepares them for the card. This integration offers the suite's data format through the action `schulmanager_online.get_schedule`; support for it on the suite's side is requested in [#10](https://github.com/rwunsch/schulmanager-online-hass/issues/10). Both are separate projects and are not installed with this integration.
+
+## Related projects
+
+Other Home Assistant integrations for Schulmanager Online, tools that use its data, and projects that only sound similar are listed in [Related projects](documentation/Related_Projects.md). Note: the HACS entry **"Eltern Portal Manager Bavaria"** ([FabusMingAI/ha-schulmanager](https://github.com/FabusMingAI/ha-schulmanager)) is for the Bavarian Eltern-Portal, not for Schulmanager Online.
 
 ## Dashboard gallery
 
@@ -26,7 +34,8 @@ Home Assistant **2026.10.0 or newer** is required for entry-scoped device regist
 | --- | --- | --- |
 | Multiple accounts and schools | Integration | Add one integration entry per email address. A single login can also cover several schools. |
 | Two-factor login | Integration | Enter the code once; Home Assistant is then remembered as a device |
-| Localized setup and reauthentication | Integration | 11 languages. Newer texts, such as the two-factor step, are available in German and English only |
+| School account sign-in (SSO) | Integration | **Experimental, untested with real SSO schools.** IServ, Office 365, ID-Broker, VIDIS, logoDIDACT: sign in in the browser, paste the address. See [SSO login](documentation/SSO_Login.md) |
+| Localized setup and reauthentication | Integration | 11 languages, including the two-factor setup step |
 | Eleven timetable sensors per student | Integration | School start/end, current/next lesson, today, tomorrow, next school day, both weeks, changes today, detected changes |
 | AGs and lessons without a period number | Integration | Actual start/end times are retained in calendar events |
 | Substitutions and original values | Integration | Subject, room, teacher and comment before/after values where supplied by the API |
@@ -35,6 +44,12 @@ Home Assistant **2026.10.0 or newer** is required for entry-scoped device regist
 | Manually hide or replace periods | Extended dashboard | Calendar description rules such as `Action: hide` or `Action: replace` |
 | Day/week plans, exam badges, end-of-school summaries | Extended dashboard | Combines timetable attributes, exams and calendar additions |
 | New homework and grade notifications | Integration + your automations | `schulmanager_homework_new` and `schulmanager_grade_new` events |
+| School calendar and holidays | Integration | Events and holidays of the school as a calendar, a Holiday binary sensor; fetched every four hours (API unverified, see [School calendar](documentation/School_Calendar.md)) |
+| Parent-teacher meetings, learning units | Integration | Calendar and next-meeting sensor for booked meetings, parent talks and conferences; opt-in count of new learning units (never opens a unit). Item fields partly inferred, see [Meetings](documentation/Meetings.md) |
+| School today, schedule changed | Integration | Binary sensors per student |
+| Sick notes, class book, absences (opt-in, sensitive) | Integration | Each off by default; see [Sensitive modules](documentation/Sensitive_Modules.md) |
+| Teacher timetable (untested) | Integration | A teacher account's own lessons as a calendar and current/next lesson sensors; accounts with teachers but no children can be set up too |
+| Week plan for other cards | Integration | `schulmanager_online.get_schedule` returns the structured timetable (format of the Stundenplan Suite's `get_schedule` contract) |
 | Independent updates and cached data | Integration | A failed source keeps its last successful data while the other sources continue updating. See `source_status` for details. |
 
 The dashboard extensions are separate from the bundled experimental `schulmanager-schedule-card`. Their installation-specific dashboard YAML and helper sensors are not shipped as an automatically installed add-on. The guide explains the requirements and the calendar format used by the existing extension.
@@ -68,11 +83,21 @@ Its attributes include `total_lessons`, `scheduled_periods`, `event_periods`, `c
 
 - Optional homework sensors: items dated today, items dated tomorrow, items dated in the next seven days, and an overview grouped by date. Schulmanager sends the date of the lesson a homework was entered for, but no due date and no completed status, so the overdue sensor has no value. See [Homework](documentation/Homework_API_Documentation.md).
 - Optional exam sensors: today, this week, next week, and the next 30 days.
-- Optional experimental grade sensors: an overall average and one average per subject, and an overview grouped by subject. The averages are the integration's own **unweighted** calculation, not Schulmanager's official average, and are withheld when the school does not release averages to parents. See [Grades](documentation/Grades_API_Documentation.md).
-- Modules the school has not booked, or has not released for parents and students, are not requested; `source_status` says which case applies.
-- A homework to-do list per student. Items you tick off are remembered in Home Assistant only; nothing is sent to the school.
+- Optional experimental grade sensors: an overall average and one average per subject, and an overview grouped by subject. The integration shows its own **unweighted** calculation when individual grades are available and reports the school's release stage in the attributes. See [Grades](documentation/Grades_API_Documentation.md).
+- Homework and grades are checked even when the school's module list omits them. `source_status` distinguishes release settings, refused requests and valid empty results.
+- A homework to-do list per student. Items you tick off are remembered in Home Assistant only, with the time they were ticked off; nothing is sent to the school. Deleting an item hides it for good, even though Schulmanager still lists it. The blueprint [`cleanup_homework.yaml`](blueprints/automation/schulmanager_online/cleanup_homework.yaml) deletes items daily that were completed more than N days ago (default 14): import it under **Settings → Automations & scenes → Blueprints → Import blueprint** with the file's GitHub URL.
 - Sensors for the number of unread letters and messages per school.
 - A schedule calendar is created for each student. Homework and exam calendars can be enabled in the integration options.
+
+### School calendar, holidays and binary sensors
+
+Each student also gets a **School Calendar** with the events and holidays of the school (Schulmanager's calendar module), and the binary sensors **School Today** (a lesson takes place today), **Holiday** (today is within a holiday of the school calendar; unavailable without calendar data) and **Schedule Changed** (a change or cancellation today or up to the next school day, listed in the `changes` attribute, which is not recorded). The account device has a **Refresh** button with the same five-minute limit as the `refresh` action. The calendar is fetched at most every four hours per school with the existing session; a refusal never triggers a login and only makes the calendar unavailable. The calendar request and answer are **not verified against the live server** yet. Details: [School calendar, holidays and week plan](documentation/School_Calendar.md).
+
+A device of a student who is no longer on the account can be deleted from the device page.
+
+### Sick notes, class book and absences (opt-in, sensitive)
+
+Three separate options, **all off by default**, load sensitive data about your child: **sick notes** (binary sensor *Sick Today* with `unexcused_count`, calendar *Sick Notes*), **class book entries** (calendar *Class Book*, a counter for the school year and the event `schulmanager_online_classbook_new`) and **absence statistics** (sensor *Absences* with days and lessons, excused and unexcused). Once on, the data is in Home Assistant's history database and backups and visible to every Home Assistant user. They are read at most hourly, never log in, are skipped for six hours after a refusal and never appear in diagnostics. A teacher account additionally gets its own timetable on a teacher device (**untested**). Details, request shapes and what is verified: [Sensitive modules](documentation/Sensitive_Modules.md).
 
 ### Timetable calendars, AGs, and cancellations
 
@@ -130,6 +155,8 @@ Sign in with the email address and password for your Schulmanager Online account
 
 If your account uses two-factor login, setup asks for the code from the e-mail or your authenticator app, one school at a time. You normally need it only once.
 
+**School account (single sign-on, experimental).** If your school signs you in with IServ, Office 365, ID-Broker, VIDIS or logoDIDACT and you have no Schulmanager password, choose **School account / single sign-on (experimental)** when adding the integration. Search your school, open its sign-in link in a browser, sign in, then copy the full address from the address bar (it contains `#userdevice=`) and paste it. No password is stored; when the sign-in expires, Home Assistant asks for a new address. This is **untested against real single sign-on schools**; see [SSO login](documentation/SSO_Login.md).
+
 To change the password, enter a new code or add a new school later, open the integration and choose **Reconfigure**. Entities and history are kept. See [troubleshooting](documentation/Troubleshooting_Guide.md#one-school-is-missing) if one school is missing.
 
 The setup, options and reauthentication dialogs are available in Danish, Dutch, English, French, German, Italian, Polish, Portuguese, Russian, Spanish and Swedish. The German setup labels the letters and messages option **Briefe/Nachrichten einbeziehen**.
@@ -146,6 +173,8 @@ In the integration's **Configure** dialog, you can set:
 | Include grades | Fetch grades and create average sensors | Off |
 | Highlight schedule changes | Use emoji markers for substitutions and cancellations in the timetable calendar | On |
 | Hide cancellations when highlight is off | Hide cancellation-only calendar entries while highlighting is disabled | Off |
+| Exclude subjects from the schedule | Comma-separated subject abbreviations or names (e.g. `Ku, Mu`) left out of all timetable sensors, calendars and `get_schedule` | Empty |
+| Load sick notes / class book entries / absence statistics (sensitive) | Sensitive data about your child, see [Sensitive modules](documentation/Sensitive_Modules.md) | Off |
 
 The integration polls Schulmanager Online every 15 minutes. Timetable sensor calculations use Home Assistant's configured local time zone.
 
@@ -235,6 +264,7 @@ The integration provides these `schulmanager_online` services:
 - `refresh`: request an immediate data refresh; limited to once every five minutes.
 - `clear_cache`: clear cached authentication tokens so the next update authenticates again.
 - `clear_debug`: remove debug dump files created by the integration.
+- `get_schedule`: response-only; returns the structured week plan the integration already has (lessons per day with times, period, subject, course, teachers, rooms, status and changes), optionally for one `config_entry_id` or `student_id`. It does not contact Schulmanager. The format follows the `get_schedule` contract of the [Stundenplan Suite](https://github.com/fabel-smith/stundenplan-suite); the suite currently calls this action only under the domain `schulmanager`, see [School calendar](documentation/School_Calendar.md#schulmanager_onlineget_schedule).
 
 ## Troubleshooting
 
@@ -277,5 +307,6 @@ This project is not affiliated with Schulmanager Online. Licensed under the [Apa
 - **[@tkarle](https://github.com/tkarle)** — the fork merged in v2.0: independent updates per school and module, original lesson values, grades, calendar fixes, dashboard gallery, tests and much of the documentation.
 - **[@cpetry](https://github.com/cpetry)** — asynchronous-operation and logging improvements, additional checks, and the correction to the tomorrow lesson count.
 - **[MrIcemanLE/Schulmanager-homeassistant](https://github.com/MrIcemanLE/Schulmanager-homeassistant)** — an independent integration that worked out the two-factor login and the login by user ID. The code here was written separately.
+- **[MichelFR/ha-schulmanager-online](https://github.com/MichelFR/ha-schulmanager-online)** — an independent integration whose endpoints and formats the school-account sign-in and the absence statistics follow (MIT, see `NOTICE`).
 
 Thank you to everyone who contributes code, reports issues, tests changes or improves the documentation. The complete history is on the [contributors page](https://github.com/rwunsch/schulmanager-online-hass/graphs/contributors) and in the Git history.

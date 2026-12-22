@@ -3,6 +3,14 @@
     "step": {
       "user": {
         "title": "Schulmanager Online Einrichtung",
+        "description": "Wie melden Sie sich bei Schulmanager Online an?",
+        "menu_options": {
+          "credentials": "E-Mail und Passwort",
+          "sso": "Schulkonto / Single Sign-on (experimentell)"
+        }
+      },
+      "credentials": {
+        "title": "Schulmanager Online Einrichtung",
         "description": "Geben Sie Ihre Schulmanager Online Zugangsdaten ein",
         "data": {
           "email": "E-Mail",
@@ -18,7 +26,9 @@
           "include_exams": "Klassenarbeiten/Tests einbeziehen",
           "include_letters": "Briefe/Nachrichten einbeziehen",
           "include_grades": "Noten einbeziehen (experimentell)",
-          "include_messages": "Ungelesene Nachrichten einbeziehen"
+          "include_messages": "Ungelesene Nachrichten einbeziehen",
+          "schedule_highlight": "Stundenplanänderungen hervorheben (mit Emojis)",
+          "schedule_hide_cancelled_no_highlight": "Ausfälle ausblenden, wenn die Hervorhebung aus ist"
         }
       },
       "reauth_confirm": {
@@ -41,6 +51,26 @@
         "data": {
           "password": "Passwort"
         }
+      },
+      "sso": {
+        "title": "Mit dem Schulkonto anmelden (experimentell)",
+        "description": "**Experimentell: noch nicht mit echten Single-Sign-on-Schulen getestet.** Für Schulen, die sich mit IServ, Office 365/Microsoft, ID-Broker, VIDIS oder logoDIDACT statt mit einem Schulmanager-Passwort anmelden.\n\nGeben Sie Namen oder Ort Ihrer Schule ein, um den direkten Anmeldelink der Schule zu erhalten (empfohlen). Lassen Sie das Feld leer, um mit der allgemeinen Seite {start_url} fortzufahren.",
+        "data": {
+          "school": "Name oder Ort der Schule (optional)"
+        }
+      },
+      "sso_school": {
+        "title": "Schule auswählen",
+        "data": {
+          "school_id": "Schule"
+        }
+      },
+      "sso_url": {
+        "title": "Adresse nach der Anmeldung einfügen",
+        "description": "**Experimentell.**\n\n1. Im Browser öffnen:\n{links}\n2. Mit dem Schulkonto anmelden.\n3. Nach der Anmeldung die **vollständige Adresse** aus der Adresszeile kopieren. Sie enthält `#userdevice=`.\n4. Hier einfügen.\n\nEnthält die Adresse nach der Anmeldung über die allgemeine Seite kein `#userdevice=`, gehen Sie zurück und suchen Sie Ihre Schule: Ihr direkter Link fordert diese Adresse bei Schulmanager an. Geben Sie die Adresse nicht weiter, sie gewährt Zugriff auf Ihr Konto. Home Assistant speichert nur das darin enthaltene gemerkte Gerät.",
+        "data": {
+          "url": "Adresse (URL)"
+        }
       }
     },
     "error": {
@@ -50,7 +80,10 @@
       "unknown": "Unerwarteter Fehler aufgetreten",
       "timeout": "Connection timeout - please try again",
       "invalid_response": "Received invalid response from server",
-      "invalid_code": "Der Code wurde nicht angenommen"
+      "invalid_code": "Der Code wurde nicht angenommen",
+      "untrusted_network": "Die Schule erlaubt Anmeldungen nur aus vertrauenswürdigen Netzwerken; dieses Netzwerk ist gesperrt",
+      "invalid_sso_url": "Die Adresse enthält keine Anmeldedaten (#userdevice=…). Kopieren Sie nach der Anmeldung die vollständige Adresse aus der Adresszeile.",
+      "no_schools_found": "Keine Schule zu dieser Suche gefunden"
     },
     "abort": {
       "already_configured": "Konto ist bereits konfiguriert",
@@ -61,7 +94,8 @@
       "no_students": "Keine Schüler für dieses Konto gefunden",
       "timeout": "Connection timeout - please try again",
       "invalid_response": "Received invalid response from server",
-      "unknown": "Unerwarteter Fehler aufgetreten"
+      "unknown": "Unerwarteter Fehler aufgetreten",
+      "sso_account_mismatch": "Diese Anmeldung gehört zu einem anderen Schulmanager-Konto"
     }
   },
   "options": {
@@ -75,9 +109,21 @@
           "include_exams": "Klassenarbeiten/Tests einbeziehen",
           "include_letters": "Briefe/Nachrichten einbeziehen",
           "include_grades": "Noten einbeziehen (experimentell)",
+          "include_learning": "Lernkurse einbeziehen",
           "schedule_highlight": "Stundenplanänderungen hervorheben (Emojis verwenden)",
           "schedule_hide_cancelled_no_highlight": "Ausfälle ausblenden wenn Hervorhebung aus",
-          "include_messages": "Ungelesene Nachrichten einbeziehen"
+          "include_messages": "Ungelesene Nachrichten einbeziehen",
+          "excluded_subjects": "Fächer im Stundenplan ausblenden (Kürzel, durch Komma getrennt)",
+          "include_sick_notes": "Krankmeldungen laden (sensibel)",
+          "include_classbook": "Klassenbucheinträge laden (sensibel)",
+          "include_absences": "Fehlzeiten laden (sensibel)"
+        },
+        "data_description": {
+          "include_learning": "Zeigt die Zahl neuer Lerneinheiten je Kurs. Gelesen werden nur die Kursliste und die Zahl neuer Einheiten; eine Einheit wird nie geöffnet, daher wird nichts als gesehen markiert.",
+          "excluded_subjects": "Stunden dieser Fächer (Kürzel oder Name, z. B. \"Ku, Mu\") fehlen in allen Stundenplan-Sensoren, Kalendern und in get_schedule. Leer lassen, um alle zu zeigen.",
+          "include_sick_notes": "Lädt die Krankmeldungen Ihrer Kinder aus Schulmanager in Home Assistant: Binärsensor „Krank heute“ und Kalender „Krankmeldungen“. Das sind Gesundheitsdaten Ihres Kindes. Home Assistant speichert sie in seiner Verlaufsdatenbank und in Backups, und alle Benutzer von Home Assistant können sie sehen. Standardmäßig aus.",
+          "include_classbook": "Lädt die Klassenbucheinträge Ihrer Kinder (zum Beispiel Vermerke zum Verhalten) in Home Assistant: Kalender „Klassenbuch“, ein Zähler für das Schuljahr und das Ereignis schulmanager_online_classbook_new mit dem Text des Eintrags. Das sind sensible Daten über Ihr Kind. Home Assistant speichert sie in seiner Verlaufsdatenbank und in Backups, und alle Benutzer von Home Assistant können sie sehen. Standardmäßig aus.",
+          "include_absences": "Lädt die Fehlzeiten Ihrer Kinder im Schuljahr (Tage und Stunden, entschuldigt und unentschuldigt) als Sensor „Fehlzeiten“ in Home Assistant. Das sind sensible Daten über Ihr Kind. Home Assistant speichert sie in seiner Verlaufsdatenbank und in Backups, und alle Benutzer von Home Assistant können sie sehen. Standardmäßig aus."
         }
       }
     }
@@ -94,12 +140,179 @@
     "clear_debug": {
       "name": "Debug-Dateien löschen",
       "description": "Löscht von der Integration erstellte Debug-Dumps auf dem Host."
+    },
+    "get_schedule": {
+      "name": "Stundenplan abrufen",
+      "description": "Liefert den strukturierten Wochenplan (Stunden je Tag, Stundenraster, Änderungen), den die Integration bereits hat, z. B. für die Stundenplan Card. Fragt Schulmanager nicht ab.",
+      "fields": {
+        "config_entry_id": {
+          "name": "Konfigurationseintrag",
+          "description": "Nur Schüler dieses Schulmanager-Eintrags."
+        },
+        "student_id": {
+          "name": "Schüler-ID",
+          "description": "Nur dieser Schüler."
+        }
+      }
     }
   },
   "issues": {
     "school_login_failed": {
       "title": "Anmeldung bei {school} fehlgeschlagen",
       "description": "{school} hat das gespeicherte Passwort abgelehnt. Die anderen Schulen dieses Kontos funktionieren weiter.\n\nJede Schule kann ein eigenes Passwort haben. Setze im Schulmanager für alle Schulen des Kontos dasselbe Passwort. Öffne danach die Integration und wähle **Neu konfigurieren**."
+    },
+    "school_untrusted_network": {
+      "title": "{school} sperrt Anmeldungen aus diesem Netzwerk",
+      "description": "{school} erlaubt Anmeldungen im Schulmanager nur aus vertrauenswürdigen Netzwerken, und das Netzwerk dieses Home Assistant gehört nicht dazu. Das ist eine Einstellung der Schule, kein falsches Passwort.\n\nDie Integration versucht es langsam weiter. Bitte die Schule, Anmeldungen aus deinem Netzwerk zu erlauben, oder betreibe Home Assistant in einem Netzwerk, das die Schule akzeptiert."
+    }
+  },
+  "entity": {
+    "sensor": {
+      "school_start": {
+        "name": "Schulbeginn"
+      },
+      "school_end": {
+        "name": "Schulende"
+      },
+      "lesson_current": {
+        "name": "Aktuelle Stunde"
+      },
+      "lesson_next": {
+        "name": "Nächste Stunde"
+      },
+      "lessons_today": {
+        "name": "Stunden heute"
+      },
+      "lessons_changes_today": {
+        "name": "Änderungen heute"
+      },
+      "lessons_tomorrow": {
+        "name": "Stunden morgen"
+      },
+      "lessons_next_school_day": {
+        "name": "Stunden nächster Schultag"
+      },
+      "lessons_this_week": {
+        "name": "Stunden diese Woche"
+      },
+      "lessons_next_week": {
+        "name": "Stunden nächste Woche"
+      },
+      "changes_detected": {
+        "name": "Erkannte Änderungen"
+      },
+      "homework_due_today": {
+        "name": "Hausaufgaben fällig heute"
+      },
+      "homework_due_tomorrow": {
+        "name": "Hausaufgaben fällig morgen"
+      },
+      "homework_overdue": {
+        "name": "Hausaufgaben überfällig"
+      },
+      "homework_upcoming": {
+        "name": "Hausaufgaben anstehend"
+      },
+      "homework_overview": {
+        "name": "Hausaufgaben-Übersicht"
+      },
+      "exams_today": {
+        "name": "Arbeiten heute"
+      },
+      "exams_this_week": {
+        "name": "Arbeiten diese Woche"
+      },
+      "exams_next_week": {
+        "name": "Arbeiten nächste Woche"
+      },
+      "exams_upcoming": {
+        "name": "Arbeiten anstehend"
+      },
+      "grades_average_subject": {
+        "name": "Notendurchschnitt {subject}"
+      },
+      "grades_overall_average": {
+        "name": "Notendurchschnitt gesamt"
+      },
+      "grades_overview": {
+        "name": "Noten-Übersicht"
+      },
+      "unread_letters": {
+        "name": "Ungelesene Elternbriefe"
+      },
+      "unread_messages": {
+        "name": "Ungelesene Nachrichten"
+      },
+      "unread_letters_school": {
+        "name": "Ungelesene Elternbriefe {school}"
+      },
+      "unread_messages_school": {
+        "name": "Ungelesene Nachrichten {school}"
+      },
+      "next_parent_teacher_meeting": {
+        "name": "Nächster Elternsprechtermin"
+      },
+      "new_learning_units": {
+        "name": "Neue Lerneinheiten"
+      },
+      "classbook_entries": {
+        "name": "Klassenbucheinträge"
+      },
+      "absences": {
+        "name": "Fehlzeiten"
+      }
+    },
+    "calendar": {
+      "schedule": {
+        "name": "Stundenplan"
+      },
+      "homework": {
+        "name": "Hausaufgaben"
+      },
+      "exams": {
+        "name": "Arbeiten"
+      },
+      "school_calendar": {
+        "name": "Schulkalender"
+      },
+      "parent_teacher_meetings": {
+        "name": "Elternsprechtag/Gespräche"
+      },
+      "sick_notes": {
+        "name": "Krankmeldungen"
+      },
+      "classbook": {
+        "name": "Klassenbuch"
+      }
+    },
+    "todo": {
+      "homework_list": {
+        "name": "Hausaufgabenliste"
+      }
+    },
+    "binary_sensor": {
+      "school_today": {
+        "name": "Heute Schule"
+      },
+      "holiday": {
+        "name": "Ferien"
+      },
+      "schedule_changed": {
+        "name": "Stundenplan geändert"
+      },
+      "sick_today": {
+        "name": "Krank heute"
+      }
+    },
+    "button": {
+      "refresh": {
+        "name": "Aktualisieren"
+      }
+    }
+  },
+  "exceptions": {
+    "config_entry_not_loaded": {
+      "message": "Der Schulmanager-Eintrag {entry_id} ist nicht geladen."
     }
   }
 }

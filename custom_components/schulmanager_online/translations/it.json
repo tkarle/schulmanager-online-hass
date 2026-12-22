@@ -3,6 +3,14 @@
     "step": {
       "user": {
         "title": "Configurazione Schulmanager Online",
+        "description": "Come accedi a Schulmanager Online?",
+        "menu_options": {
+          "credentials": "E-mail e password",
+          "sso": "Account scolastico / single sign-on (sperimentale)"
+        }
+      },
+      "credentials": {
+        "title": "Configurazione Schulmanager Online",
         "description": "Inserisci le tue credenziali Schulmanager Online",
         "data": {
           "email": "Email",
@@ -43,6 +51,26 @@
         "data": {
           "password": "Password"
         }
+      },
+      "sso": {
+        "title": "Accedi con l'account scolastico (sperimentale)",
+        "description": "**Experimental: not yet tested with real single sign-on schools.** For schools that sign in with IServ, Office 365/Microsoft, ID-Broker, VIDIS or logoDIDACT instead of a Schulmanager password.\n\nEnter the name or town of your school to get its direct sign-in link (recommended). Leave the field empty to continue with the general page {start_url}.",
+        "data": {
+          "school": "Nome o città della scuola (facoltativo)"
+        }
+      },
+      "sso_school": {
+        "title": "Scegli la tua scuola",
+        "data": {
+          "school_id": "Scuola"
+        }
+      },
+      "sso_url": {
+        "title": "Incolla l'indirizzo dopo l'accesso",
+        "description": "**Experimental.**\n\n1. Open in a browser:\n{links}\n2. Sign in with your school account.\n3. After the sign-in, copy the **full address** from the address bar. It contains `#userdevice=`.\n4. Paste it here.\n\nIf the address has no `#userdevice=` after signing in on the general page, go back and search for your school: its direct link asks Schulmanager for that address. Keep the address private, it grants access to your account. Home Assistant only stores the remembered device it contains.",
+        "data": {
+          "url": "Indirizzo (URL)"
+        }
       }
     },
     "error": {
@@ -52,7 +80,10 @@
       "unknown": "Errore imprevisto",
       "timeout": "Connection timeout - please try again",
       "invalid_response": "Received invalid response from server",
-      "invalid_code": "The code was not accepted"
+      "invalid_code": "The code was not accepted",
+      "untrusted_network": "La scuola consente l'accesso solo da reti attendibili; questa rete è bloccata",
+      "invalid_sso_url": "L'indirizzo non contiene dati di accesso (#userdevice=…). Copia l'indirizzo completo dalla barra degli indirizzi dopo l'accesso.",
+      "no_schools_found": "Nessuna scuola trovata per questa ricerca"
     },
     "abort": {
       "already_configured": "Account già configurato",
@@ -63,7 +94,8 @@
       "no_students": "Nessuno studente trovato per questo account",
       "timeout": "Connection timeout - please try again",
       "invalid_response": "Received invalid response from server",
-      "unknown": "Errore imprevisto"
+      "unknown": "Errore imprevisto",
+      "sso_account_mismatch": "Questo accesso appartiene a un altro account Schulmanager"
     }
   },
   "options": {
@@ -77,9 +109,21 @@
           "include_exams": "Includi esami/test",
           "include_letters": "Includi lettere/messaggi",
           "include_grades": "Includi voti (sperimentale)",
+          "include_learning": "Include learning courses",
           "schedule_highlight": "Evidenzia modifiche orario (usa emoji)",
           "schedule_hide_cancelled_no_highlight": "Nascondi cancellazioni quando evidenziazione disattivata",
-          "include_messages": "Include unread messages"
+          "include_messages": "Include unread messages",
+          "excluded_subjects": "Escludi materie dall'orario (abbreviazioni separate da virgole)",
+          "include_sick_notes": "Load sick notes (sensitive)",
+          "include_classbook": "Load class book entries (sensitive)",
+          "include_absences": "Load absence statistics (sensitive)"
+        },
+        "data_description": {
+          "include_learning": "Shows the number of new learning units per course. Only the course list and the new-unit counts are read; a unit is never opened, so nothing is marked as seen.",
+          "excluded_subjects": "Le lezioni di queste materie (abbreviazione o nome, ad es. \"Ku, Mu\") vengono escluse da tutti i sensori dell'orario, dai calendari e da get_schedule. Lascia vuoto per mostrarle tutte.",
+          "include_sick_notes": "Loads your children's sick notes from Schulmanager into Home Assistant: a \"Sick Today\" binary sensor and a \"Sick Notes\" calendar. These are health data about your child. Home Assistant stores them in its history database and in backups, and every Home Assistant user can see them. Off by default.",
+          "include_classbook": "Loads your children's class book entries (for example remarks on behaviour) into Home Assistant: a \"Class Book\" calendar, a counter for the school year and the event schulmanager_online_classbook_new with the entry text. These are sensitive data about your child. Home Assistant stores them in its history database and in backups, and every Home Assistant user can see them. Off by default.",
+          "include_absences": "Loads your children's absence totals for the school year (days and lessons, excused and unexcused) into Home Assistant as an \"Absences\" sensor. These are sensitive data about your child. Home Assistant stores them in its history database and in backups, and every Home Assistant user can see them. Off by default."
         }
       }
     }
@@ -96,12 +140,179 @@
     "clear_debug": {
       "name": "Cancella file di debug",
       "description": "Elimina i dump di debug salvati dall'integrazione sull'host."
+    },
+    "get_schedule": {
+      "name": "Ottieni orario",
+      "description": "Restituisce il piano settimanale strutturato (lezioni per giorno, ore, modifiche) già disponibile nell'integrazione, ad es. per la Stundenplan Card. Non contatta Schulmanager.",
+      "fields": {
+        "config_entry_id": {
+          "name": "Voce di configurazione",
+          "description": "Solo gli studenti di questa voce Schulmanager."
+        },
+        "student_id": {
+          "name": "ID studente",
+          "description": "Solo questo studente."
+        }
+      }
     }
   },
   "issues": {
     "school_login_failed": {
       "title": "Login failed at {school}",
       "description": "{school} rejected the saved password. The other schools of this account keep working.\n\nEach school can have its own password. Set the same password for all schools of the account in Schulmanager, then open the integration and choose **Reconfigure**."
+    },
+    "school_untrusted_network": {
+      "title": "{school} blocca l'accesso da questa rete",
+      "description": "{school} accetta accessi a Schulmanager solo da reti attendibili, e la rete di questo Home Assistant non è tra queste. È un'impostazione della scuola, non una password errata.\n\nL'integrazione continua a riprovare lentamente. Chiedi alla scuola di consentire l'accesso dalla tua rete, oppure esegui Home Assistant da una rete accettata dalla scuola."
+    }
+  },
+  "entity": {
+    "sensor": {
+      "school_start": {
+        "name": "Inizio lezioni"
+      },
+      "school_end": {
+        "name": "Fine lezioni"
+      },
+      "lesson_current": {
+        "name": "Lezione attuale"
+      },
+      "lesson_next": {
+        "name": "Prossima lezione"
+      },
+      "lessons_today": {
+        "name": "Lezioni oggi"
+      },
+      "lessons_changes_today": {
+        "name": "Modifiche oggi"
+      },
+      "lessons_tomorrow": {
+        "name": "Lezioni domani"
+      },
+      "lessons_next_school_day": {
+        "name": "Lezioni prossimo giorno di scuola"
+      },
+      "lessons_this_week": {
+        "name": "Lezioni questa settimana"
+      },
+      "lessons_next_week": {
+        "name": "Lezioni prossima settimana"
+      },
+      "changes_detected": {
+        "name": "Modifiche rilevate"
+      },
+      "homework_due_today": {
+        "name": "Compiti per oggi"
+      },
+      "homework_due_tomorrow": {
+        "name": "Compiti per domani"
+      },
+      "homework_overdue": {
+        "name": "Compiti in ritardo"
+      },
+      "homework_upcoming": {
+        "name": "Compiti in arrivo"
+      },
+      "homework_overview": {
+        "name": "Panoramica compiti"
+      },
+      "exams_today": {
+        "name": "Verifiche oggi"
+      },
+      "exams_this_week": {
+        "name": "Verifiche questa settimana"
+      },
+      "exams_next_week": {
+        "name": "Verifiche prossima settimana"
+      },
+      "exams_upcoming": {
+        "name": "Verifiche in arrivo"
+      },
+      "grades_average_subject": {
+        "name": "Media voti {subject}"
+      },
+      "grades_overall_average": {
+        "name": "Media voti complessiva"
+      },
+      "grades_overview": {
+        "name": "Panoramica voti"
+      },
+      "unread_letters": {
+        "name": "Lettere non lette"
+      },
+      "unread_messages": {
+        "name": "Messaggi non letti"
+      },
+      "unread_letters_school": {
+        "name": "Lettere non lette {school}"
+      },
+      "unread_messages_school": {
+        "name": "Messaggi non letti {school}"
+      },
+      "next_parent_teacher_meeting": {
+        "name": "Next Parent-Teacher Meeting"
+      },
+      "new_learning_units": {
+        "name": "New Learning Units"
+      },
+      "classbook_entries": {
+        "name": "Class Book Entries"
+      },
+      "absences": {
+        "name": "Absences"
+      }
+    },
+    "calendar": {
+      "schedule": {
+        "name": "Lezioni"
+      },
+      "homework": {
+        "name": "Compiti"
+      },
+      "exams": {
+        "name": "Verifiche"
+      },
+      "school_calendar": {
+        "name": "Calendario scolastico"
+      },
+      "parent_teacher_meetings": {
+        "name": "Parent-Teacher Meetings"
+      },
+      "sick_notes": {
+        "name": "Sick Notes"
+      },
+      "classbook": {
+        "name": "Class Book"
+      }
+    },
+    "todo": {
+      "homework_list": {
+        "name": "Elenco compiti"
+      }
+    },
+    "binary_sensor": {
+      "school_today": {
+        "name": "Scuola oggi"
+      },
+      "holiday": {
+        "name": "Vacanze"
+      },
+      "schedule_changed": {
+        "name": "Orario modificato"
+      },
+      "sick_today": {
+        "name": "Sick Today"
+      }
+    },
+    "button": {
+      "refresh": {
+        "name": "Aggiorna"
+      }
+    }
+  },
+  "exceptions": {
+    "config_entry_not_loaded": {
+      "message": "La voce Schulmanager {entry_id} non è caricata."
     }
   }
 }

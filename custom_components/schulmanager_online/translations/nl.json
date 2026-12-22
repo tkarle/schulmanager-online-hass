@@ -3,6 +3,14 @@
     "step": {
       "user": {
         "title": "Schulmanager Online Instelling",
+        "description": "Hoe meld je je aan bij Schulmanager Online?",
+        "menu_options": {
+          "credentials": "E-mail en wachtwoord",
+          "sso": "Schoolaccount / single sign-on (experimenteel)"
+        }
+      },
+      "credentials": {
+        "title": "Schulmanager Online Instelling",
         "description": "Voer uw Schulmanager Online inloggegevens in",
         "data": {
           "email": "E-mail",
@@ -43,6 +51,26 @@
         "data": {
           "password": "Wachtwoord"
         }
+      },
+      "sso": {
+        "title": "Aanmelden met je schoolaccount (experimenteel)",
+        "description": "**Experimental: not yet tested with real single sign-on schools.** For schools that sign in with IServ, Office 365/Microsoft, ID-Broker, VIDIS or logoDIDACT instead of a Schulmanager password.\n\nEnter the name or town of your school to get its direct sign-in link (recommended). Leave the field empty to continue with the general page {start_url}.",
+        "data": {
+          "school": "Naam of plaats van de school (optioneel)"
+        }
+      },
+      "sso_school": {
+        "title": "Kies je school",
+        "data": {
+          "school_id": "School"
+        }
+      },
+      "sso_url": {
+        "title": "Plak het adres na het aanmelden",
+        "description": "**Experimental.**\n\n1. Open in a browser:\n{links}\n2. Sign in with your school account.\n3. After the sign-in, copy the **full address** from the address bar. It contains `#userdevice=`.\n4. Paste it here.\n\nIf the address has no `#userdevice=` after signing in on the general page, go back and search for your school: its direct link asks Schulmanager for that address. Keep the address private, it grants access to your account. Home Assistant only stores the remembered device it contains.",
+        "data": {
+          "url": "Adres (URL)"
+        }
       }
     },
     "error": {
@@ -52,7 +80,10 @@
       "unknown": "Onverwachte fout opgetreden",
       "timeout": "Connection timeout - please try again",
       "invalid_response": "Received invalid response from server",
-      "invalid_code": "The code was not accepted"
+      "invalid_code": "The code was not accepted",
+      "untrusted_network": "De school staat alleen inloggen vanaf vertrouwde netwerken toe; dit netwerk is geblokkeerd",
+      "invalid_sso_url": "Het adres bevat geen aanmeldgegevens (#userdevice=…). Kopieer na het aanmelden het volledige adres uit de adresbalk.",
+      "no_schools_found": "Geen school gevonden voor deze zoekopdracht"
     },
     "abort": {
       "already_configured": "Account is al geconfigureerd",
@@ -63,7 +94,8 @@
       "no_students": "Geen studenten gevonden voor dit account",
       "timeout": "Connection timeout - please try again",
       "invalid_response": "Received invalid response from server",
-      "unknown": "Onverwachte fout opgetreden"
+      "unknown": "Onverwachte fout opgetreden",
+      "sso_account_mismatch": "Deze aanmelding hoort bij een ander Schulmanager-account"
     }
   },
   "options": {
@@ -77,9 +109,21 @@
           "include_exams": "Toetsen/examens opnemen",
           "include_letters": "Brieven/berichten opnemen",
           "include_grades": "Cijfers opnemen (experimenteel)",
+          "include_learning": "Include learning courses",
           "schedule_highlight": "Roosterwijzigingen markeren (emoji's gebruiken)",
           "schedule_hide_cancelled_no_highlight": "Geannuleerde lessen verbergen wanneer markering uit staat",
-          "include_messages": "Include unread messages"
+          "include_messages": "Include unread messages",
+          "excluded_subjects": "Vakken uitsluiten van het rooster (afkortingen, gescheiden door komma's)",
+          "include_sick_notes": "Load sick notes (sensitive)",
+          "include_classbook": "Load class book entries (sensitive)",
+          "include_absences": "Load absence statistics (sensitive)"
+        },
+        "data_description": {
+          "include_learning": "Shows the number of new learning units per course. Only the course list and the new-unit counts are read; a unit is never opened, so nothing is marked as seen.",
+          "excluded_subjects": "Lessen van deze vakken (afkorting of naam, bijv. \"Ku, Mu\") worden weggelaten uit alle roostersensoren, kalenders en get_schedule. Laat leeg om alles te tonen.",
+          "include_sick_notes": "Loads your children's sick notes from Schulmanager into Home Assistant: a \"Sick Today\" binary sensor and a \"Sick Notes\" calendar. These are health data about your child. Home Assistant stores them in its history database and in backups, and every Home Assistant user can see them. Off by default.",
+          "include_classbook": "Loads your children's class book entries (for example remarks on behaviour) into Home Assistant: a \"Class Book\" calendar, a counter for the school year and the event schulmanager_online_classbook_new with the entry text. These are sensitive data about your child. Home Assistant stores them in its history database and in backups, and every Home Assistant user can see them. Off by default.",
+          "include_absences": "Loads your children's absence totals for the school year (days and lessons, excused and unexcused) into Home Assistant as an \"Absences\" sensor. These are sensitive data about your child. Home Assistant stores them in its history database and in backups, and every Home Assistant user can see them. Off by default."
         }
       }
     }
@@ -96,12 +140,179 @@
     "clear_debug": {
       "name": "Debugbestanden verwijderen",
       "description": "Verwijdert door de integratie opgeslagen debugdumps op de host."
+    },
+    "get_schedule": {
+      "name": "Rooster ophalen",
+      "description": "Geeft het gestructureerde weekrooster (lessen per dag, lesuren, wijzigingen) terug dat de integratie al heeft, bijv. voor de Stundenplan Card. Neemt geen contact op met Schulmanager.",
+      "fields": {
+        "config_entry_id": {
+          "name": "Configuratie-item",
+          "description": "Alleen leerlingen van dit Schulmanager-item."
+        },
+        "student_id": {
+          "name": "Leerling-ID",
+          "description": "Alleen deze leerling."
+        }
+      }
     }
   },
   "issues": {
     "school_login_failed": {
       "title": "Login failed at {school}",
       "description": "{school} rejected the saved password. The other schools of this account keep working.\n\nEach school can have its own password. Set the same password for all schools of the account in Schulmanager, then open the integration and choose **Reconfigure**."
+    },
+    "school_untrusted_network": {
+      "title": "{school} blokkeert inloggen vanaf dit netwerk",
+      "description": "{school} accepteert Schulmanager-aanmeldingen alleen vanaf vertrouwde netwerken, en het netwerk van deze Home Assistant hoort daar niet bij. Dit is een instelling van de school, geen verkeerd wachtwoord.\n\nDe integratie blijft het rustig opnieuw proberen. Vraag de school om aanmeldingen vanaf je netwerk toe te staan, of draai Home Assistant vanaf een netwerk dat de school accepteert."
+    }
+  },
+  "entity": {
+    "sensor": {
+      "school_start": {
+        "name": "Schoolbegin"
+      },
+      "school_end": {
+        "name": "Schooleinde"
+      },
+      "lesson_current": {
+        "name": "Huidige les"
+      },
+      "lesson_next": {
+        "name": "Volgende les"
+      },
+      "lessons_today": {
+        "name": "Lessen vandaag"
+      },
+      "lessons_changes_today": {
+        "name": "Wijzigingen vandaag"
+      },
+      "lessons_tomorrow": {
+        "name": "Lessen morgen"
+      },
+      "lessons_next_school_day": {
+        "name": "Lessen volgende schooldag"
+      },
+      "lessons_this_week": {
+        "name": "Lessen deze week"
+      },
+      "lessons_next_week": {
+        "name": "Lessen volgende week"
+      },
+      "changes_detected": {
+        "name": "Wijzigingen gedetecteerd"
+      },
+      "homework_due_today": {
+        "name": "Huiswerk voor vandaag"
+      },
+      "homework_due_tomorrow": {
+        "name": "Huiswerk voor morgen"
+      },
+      "homework_overdue": {
+        "name": "Huiswerk te laat"
+      },
+      "homework_upcoming": {
+        "name": "Komend huiswerk"
+      },
+      "homework_overview": {
+        "name": "Huiswerkoverzicht"
+      },
+      "exams_today": {
+        "name": "Toetsen vandaag"
+      },
+      "exams_this_week": {
+        "name": "Toetsen deze week"
+      },
+      "exams_next_week": {
+        "name": "Toetsen volgende week"
+      },
+      "exams_upcoming": {
+        "name": "Komende toetsen"
+      },
+      "grades_average_subject": {
+        "name": "Cijfergemiddelde {subject}"
+      },
+      "grades_overall_average": {
+        "name": "Totaal cijfergemiddelde"
+      },
+      "grades_overview": {
+        "name": "Cijferoverzicht"
+      },
+      "unread_letters": {
+        "name": "Ongelezen brieven"
+      },
+      "unread_messages": {
+        "name": "Ongelezen berichten"
+      },
+      "unread_letters_school": {
+        "name": "Ongelezen brieven {school}"
+      },
+      "unread_messages_school": {
+        "name": "Ongelezen berichten {school}"
+      },
+      "next_parent_teacher_meeting": {
+        "name": "Next Parent-Teacher Meeting"
+      },
+      "new_learning_units": {
+        "name": "New Learning Units"
+      },
+      "classbook_entries": {
+        "name": "Class Book Entries"
+      },
+      "absences": {
+        "name": "Absences"
+      }
+    },
+    "calendar": {
+      "schedule": {
+        "name": "Lessen"
+      },
+      "homework": {
+        "name": "Huiswerk"
+      },
+      "exams": {
+        "name": "Toetsen"
+      },
+      "school_calendar": {
+        "name": "Schoolkalender"
+      },
+      "parent_teacher_meetings": {
+        "name": "Parent-Teacher Meetings"
+      },
+      "sick_notes": {
+        "name": "Sick Notes"
+      },
+      "classbook": {
+        "name": "Class Book"
+      }
+    },
+    "todo": {
+      "homework_list": {
+        "name": "Huiswerklijst"
+      }
+    },
+    "binary_sensor": {
+      "school_today": {
+        "name": "School vandaag"
+      },
+      "holiday": {
+        "name": "Vakantie"
+      },
+      "schedule_changed": {
+        "name": "Rooster gewijzigd"
+      },
+      "sick_today": {
+        "name": "Sick Today"
+      }
+    },
+    "button": {
+      "refresh": {
+        "name": "Vernieuwen"
+      }
+    }
+  },
+  "exceptions": {
+    "config_entry_not_loaded": {
+      "message": "Het Schulmanager-item {entry_id} is niet geladen."
     }
   }
 }

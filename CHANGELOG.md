@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.0.0-beta.4 (2026-12-22)
+
+- Keep cached parent-teacher meetings and learning-unit data when Schulmanager returns a `401` in an individual result. The next eligible refresh can try again without a new login from the optional reader. A `403` still triggers the six-hour pause. See [upstream PR #29](https://github.com/rwunsch/schulmanager-online-hass/pull/29).
+
 ## 2.0.0-beta.3 (2026-12-22)
 
 This fork release includes [upstream v2.0.0-beta.3](https://github.com/rwunsch/schulmanager-online-hass/releases/tag/v2.0.0-beta.3) and the [HACS country metadata](https://github.com/rwunsch/schulmanager-online-hass/pull/28). The merged [grades and homework improvements](https://github.com/rwunsch/schulmanager-online-hass/pull/23) carry forward from the fork's beta.2.

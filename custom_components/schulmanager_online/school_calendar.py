@@ -28,7 +28,8 @@ from homeassistant.util import dt as dt_util
 
 from .const import CALLS_URL, DOMAIN
 from .entity_utils import SchoolBoundEntityMixin
-from .school_events import SchoolEvent, parse_categories, parse_events
+from aioschulmanager.parsing import SchoolEvent, holidays_on, parse_categories, parse_events
+from aioschulmanager.parsing import next_holiday as next_holiday_after
 from .student_utils import student_key
 
 _LOGGER = logging.getLogger(__name__)
@@ -56,6 +57,9 @@ class SchoolCalendarData:
         self.coordinator = coordinator
         # school ID -> {"events": [SchoolEvent], "fetched": datetime}
         self.schools: dict[Any, dict[str, Any]] = {}
+        # school ID -> result of the last attempt: "ok", "refused", "error" or "not_active".
+        # Only read by the "Last fetch" diagnostic sensor.
+        self.status: dict[Any, str] = {}
         self._listeners: list[CALLBACK_TYPE] = []
         self._lock = asyncio.Lock()
 
@@ -99,6 +103,7 @@ class SchoolCalendarData:
                 if probing:
                     due = getattr(self.coordinator, "unlisted_probe_due", None)
                     if due is None or due(school_id, CALENDAR_MODULE) is not True:
+                        self.status.setdefault(school_id, "not_active")
                         continue
                 try:
                     events = await self._async_fetch(api)
@@ -107,17 +112,22 @@ class SchoolCalendarData:
                         "School calendar not available (%s)",
                         err if isinstance(err, CalendarUnavailable) else type(err).__name__,
                     )
+                    self.status[school_id] = (
+                        "not_active" if probing else _failure_state(err)
+                    )
                     if data and now - data["fetched"] > MAX_DATA_AGE:
                         self.schools.pop(school_id, None)
                         changed = True
                     continue
                 if probing:
                     if not events:
+                        self.status[school_id] = "not_active"
                         continue  # unlisted and empty: no entities, nothing to keep
                     confirm = getattr(self.coordinator, "confirm_unlisted_module", None)
                     if confirm is not None:
                         confirm(school_id, CALENDAR_MODULE)
                 self.schools[school_id] = {"events": events, "fetched": now}
+                self.status[school_id] = "ok"
                 changed = True
             if changed:
                 for update in list(self._listeners):
@@ -177,6 +187,14 @@ class SchoolCalendarData:
         if events is None:
             raise CalendarUnavailable("unknown answer shape")
         return events
+
+
+def _failure_state(err: Exception) -> str:
+    """``refused`` for a 401/403 answer, ``skipped`` without a session, else ``error``."""
+    text = str(err) if isinstance(err, CalendarUnavailable) else ""
+    if text == "no valid session":
+        return "skipped"  # never signs in for the calendar; asked again at the next interval
+    return "refused" if text in ("HTTP 401", "HTTP 403", "status 401", "status 403") else "error"
 
 
 def get_school_calendar(hass: HomeAssistant, entry: Any) -> SchoolCalendarData:
@@ -283,16 +301,10 @@ def holidays_today(school_calendar: SchoolCalendarData | None, school_id: Any, d
     events = school_calendar.events(school_id)
     if events is None:
         return None
-    zone = dt_util.get_default_time_zone()
-    return [event for event in events if event.is_holiday and event.covers(day, zone)]
+    return holidays_on(events, day, dt_util.get_default_time_zone())
 
 
 def next_holiday(school_calendar: SchoolCalendarData | None, school_id: Any, day: date) -> SchoolEvent | None:
     if school_calendar is None:
         return None
-    zone = dt_util.get_default_time_zone()
-    return next(
-        (event for event in school_calendar.events(school_id) or []
-         if event.is_holiday and event.first_day(zone) > day),
-        None,
-    )
+    return next_holiday_after(school_calendar.events(school_id) or [], day, dt_util.get_default_time_zone())

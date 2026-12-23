@@ -8,7 +8,7 @@ A custom Home Assistant integration for [Schulmanager Online](https://login.schu
 
 The extended school dashboard also supports **additional lessons (Zusatzunterricht), hiding individual periods, and replacing lessons with school events through a separate calendar**. These features use separately configured HA templates and dashboard cards. They are documented in the [dashboard extensions guide](documentation/Dashboard_Extensions.md); installing the integration alone does not install that dashboard.
 
-This fork's v2.0 beta builds on [Robert Wunsch's v2.0.0-beta.3](https://github.com/rwunsch/schulmanager-online-hass/releases/tag/v2.0.0-beta.3).
+This fork's v2.0 beta builds on [Robert Wunsch's v2.0.0-beta.5](https://github.com/rwunsch/schulmanager-online-hass/releases/tag/v2.0.0-beta.5).
 
 New in v2.0: **two-factor login**, a working login for **several schools** under one e-mail address, homework lists you can tick off, and sensors for unread letters and messages. See the [changelog](CHANGELOG.md).
 
@@ -94,6 +94,8 @@ Its attributes include `total_lessons`, `scheduled_periods`, `event_periods`, `c
 Each student also gets a **School Calendar** with the events and holidays of the school (Schulmanager's calendar module), and the binary sensors **School Today** (a lesson takes place today), **Holiday** (today is within a holiday of the school calendar; unavailable without calendar data) and **Schedule Changed** (a change or cancellation today or up to the next school day, listed in the `changes` attribute, which is not recorded). The account device has a **Refresh** button with the same five-minute limit as the `refresh` action. The calendar is fetched at most every four hours per school with the existing session; a refusal never triggers a login and only makes the calendar unavailable. The calendar request and answer are **not verified against the live server** yet. Details: [School calendar, holidays and week plan](documentation/School_Calendar.md).
 
 A device of a student who is no longer on the account can be deleted from the device page.
+
+Per student, **School Status** is a traffic light (red: exam today or tomorrow, or a lesson changed today; yellow: homework dated tomorrow or an exam within three days; green otherwise) with the `reasons` as an attribute. The account device has a diagnostic **Last Fetch** sensor: the time of the last successful refresh and the state of every source (`ok`, `error`, `refused`, `not_active`, `skipped`). Rules: [Sensors](documentation/Sensors_Documentation.md#school-status-traffic-light).
 
 ### Sick notes, class book and absences (opt-in, sensitive)
 
@@ -230,6 +232,16 @@ entities:
 ```
 
 Homework and exam calendar entities only exist when their options are enabled.
+
+## Blueprints
+
+Ready-made automations; import with the button or under **Settings → Automations & scenes → Blueprints → Import blueprint**:
+
+- **Morning summary** ([import](https://my.home-assistant.io/redirect/blueprint_import/?blueprint_url=https%3A%2F%2Fgithub.com%2Frwunsch%2Fschulmanager-online-hass%2Fblob%2Fmain%2Fblueprints%2Fautomation%2Fschulmanager_online%2Fmorning_summary.yaml)): one message at a set time on chosen weekdays with school hours, lessons, changes, exams, homework dated today and open to-do items; optionally only on school days or only when something is due.
+- **Schedule change alert** ([import](https://my.home-assistant.io/redirect/blueprint_import/?blueprint_url=https%3A%2F%2Fgithub.com%2Frwunsch%2Fschulmanager-online-hass%2Fblob%2Fmain%2Fblueprints%2Fautomation%2Fschulmanager_online%2Fschedule_change_alert.yaml)): a message when a lesson of today or the next school day changes or is cancelled, held back during quiet hours.
+- **Clean up homework** ([import](https://my.home-assistant.io/redirect/blueprint_import/?blueprint_url=https%3A%2F%2Fgithub.com%2Frwunsch%2Fschulmanager-online-hass%2Fblob%2Fmain%2Fblueprints%2Fautomation%2Fschulmanager_online%2Fcleanup_homework.yaml)): deletes ticked-off homework after N days.
+
+Details: [Automation examples](documentation/Automation_Examples.md#-blueprints).
 
 ## Automation example
 

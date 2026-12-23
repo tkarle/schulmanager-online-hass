@@ -1,12 +1,27 @@
 # Changelog
 
+## 2.0.0-beta.5 (2026-12-23)
+
+The fork includes the upstream Beta 5 changes and carries forward its [parent-teacher meeting fix](https://github.com/rwunsch/schulmanager-online-hass/pull/29).
+
+### Changed
+
+- **The API client and the parsers now come from the library [`aioschulmanager`](https://pypi.org/project/aioschulmanager/) 0.2.0** (a requirement in `manifest.json`, installed by Home Assistant). The integration's own copies are removed: the client, `bundleVersion` discovery, grades, period times and free hours, lesson processing and change detection, the timetable, homework and exam sensor views, the school calendar parser, the meeting parsers and the school display name. Behaviour is unchanged; the integration passes Home Assistant's local date and time to the functions that depend on it. Step 2 of the [path to an official integration](documentation/Core_Integration_Plan.md).
+
 ## 2.0.0-beta.4 (2026-12-22)
+
+### Added
+
+- **Blueprint "Morning summary"**: one message per student at a set time on chosen weekdays with school hours, number of lessons, changed and cancelled lessons, exams, homework dated today and open items of the homework list, in symbols and subject names only. Optionally only on school days and only when something is due. [Automation examples](documentation/Automation_Examples.md#-blueprints).
+- **Blueprint "Schedule change alert"**: a message when a lesson of today or the next school day is changed or cancelled (the "Schedule changed" sensor turns on or its count grows), one line per change with kind, day, period and subject; held back until the end of quiet hours. A restart sends nothing.
+- **Sensor "School status"** per student: a traffic light (`red`, `yellow`, `green`, translated) with the `reasons` as keys. Red: an exam today or tomorrow, or a lesson changed today; yellow: homework dated tomorrow or an exam in 2–3 days. Rule: [Sensors](documentation/Sensors_Documentation.md#school-status-traffic-light).
+- **Diagnostic sensor "Last fetch"** on the account device: the time of the last successful refresh, and per source (schedule, homework, exams, grades, letters, meetings, school calendar and the enabled opt-in sources) its status (`ok`, `error`, `refused`, `not_active`, `skipped`) and last success, plus `failing`. No new requests and no personal data.
+
+### Fixed in the fork
 
 - Keep cached parent-teacher meetings and learning-unit data when Schulmanager returns a `401` in an individual result. The next eligible refresh can try again without a new login from the optional reader. A `403` still triggers the six-hour pause. See [upstream PR #29](https://github.com/rwunsch/schulmanager-online-hass/pull/29).
 
 ## 2.0.0-beta.3 (2026-12-22)
-
-This fork release includes [upstream v2.0.0-beta.3](https://github.com/rwunsch/schulmanager-online-hass/releases/tag/v2.0.0-beta.3) and the [HACS country metadata](https://github.com/rwunsch/schulmanager-online-hass/pull/28). The merged [grades and homework improvements](https://github.com/rwunsch/schulmanager-online-hass/pull/23) carry forward from the fork's beta.2.
 
 ### Added
 

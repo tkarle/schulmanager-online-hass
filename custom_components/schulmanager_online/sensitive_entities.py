@@ -11,12 +11,9 @@ from typing import Any, Dict, List, Optional
 from homeassistant.components.binary_sensor import BinarySensorEntity
 from homeassistant.components.calendar import CalendarEntity, CalendarEvent
 from homeassistant.components.sensor import SensorEntity, SensorStateClass
-from homeassistant.helpers.device_registry import DeviceInfo
-from homeassistant.helpers.update_coordinator import CoordinatorEntity
 from homeassistant.util import dt as dt_util
 
-from .const import DOMAIN
-from .entity_utils import SchoolBoundEntityMixin
+from .entity import SchulmanagerStudentEntity, entity_unique_id
 from .sensitive import enabled_sources, note_covering
 from .student_utils import student_key
 
@@ -61,10 +58,9 @@ def sensor_entities(coordinator: Any) -> List[Any]:
     return entities
 
 
-class _SensitiveEntity(SchoolBoundEntityMixin, CoordinatorEntity):
+class _SensitiveEntity(SchulmanagerStudentEntity):
     """Bound to one student and one source; unavailable until the source delivered."""
 
-    _attr_has_entity_name = True
     _source = ""
     _key = ""
 
@@ -73,8 +69,7 @@ class _SensitiveEntity(SchoolBoundEntityMixin, CoordinatorEntity):
         self.student_id = student_key(student)
         self.institution_id = student.get("_institution_id")
         self._attr_translation_key = self._key
-        self._attr_unique_id = f"schulmanager_{self._key}_{self.student_id}"
-        self._attr_device_info = DeviceInfo(identifiers={(DOMAIN, str(self.student_id))})
+        self._attr_unique_id = entity_unique_id(self._key, self.student_id)
 
     def _payload(self) -> Optional[Dict[str, Any]]:
         sensitive = (self.coordinator.data or {}).get("sensitive")
@@ -157,9 +152,28 @@ class AbsencesSensor(_SensitiveEntity, SensorEntity):
     _attr_state_class = SensorStateClass.MEASUREMENT
     _unrecorded_attributes = frozenset({"by_subject"})
 
+    _days_seen = False
+
+    def _state_counts(self) -> Optional[str]:
+        """What the state counts: days, or lessons for a school that gives no day totals.
+
+        Once day totals were delivered, a refresh without them leaves the state
+        unknown instead of switching to lessons, so one statistic never mixes both.
+        """
+        payload = self._payload() or {}
+        if isinstance(payload.get("absent_days"), (int, float)):
+            self._days_seen = True
+            return "days"
+        if not self._days_seen and isinstance(payload.get("absent_lessons"), (int, float)):
+            return "lessons"
+        return None
+
     @property
     def native_value(self) -> Optional[float]:
-        value = (self._payload() or {}).get("absent_days")
+        counts = self._state_counts()
+        if counts is None:
+            return None
+        value = (self._payload() or {}).get(f"absent_{counts}")
         return value if isinstance(value, (int, float)) else None
 
     @property
@@ -170,6 +184,7 @@ class AbsencesSensor(_SensitiveEntity, SensorEntity):
                 "absent_days", "excused_days", "unexcused_days",
                 "absent_lessons", "excused_lessons", "unexcused_lessons", "total_lessons",
             )},
+            "state_counts": self._state_counts(),
             "availability": self._availability(),
             "by_subject": payload.get("by_subject") or [],
         }

@@ -6,6 +6,7 @@ import asyncio
 from datetime import timedelta
 import logging
 import pathlib
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 from homeassistant.config_entries import ConfigEntryState
@@ -220,7 +221,7 @@ async def test_unlisted_meeting_modules_that_deliver_get_their_entities(hass, se
     assert reloads == [entry.entry_id]  # one reload for all modules of both schools
     assert entity_id(hass, "sensor", "schulmanager_next_parent_teacher_meeting_101") is not None
     assert entity_id(hass, "calendar", "schulmanager_parent_teacher_meetings_202") is not None
-    await hass.data[DOMAIN][entry.entry_id]["meetings"].async_refresh(force=True)
+    await entry.runtime_data.meetings.async_refresh(force=True)
     await hass.async_block_till_done()
     assert len(reloads) == 1
 
@@ -295,13 +296,15 @@ async def test_teacher_entity_does_not_withhold_a_student(hass):
 # --- 10. no blocking file system calls in the event loop
 
 
-async def test_file_checks_run_outside_the_event_loop(hass, tmp_path, monkeypatch):
+async def test_file_checks_run_outside_the_event_loop(
+    hass, tmp_path, monkeypatch, enable_custom_integrations
+):
     hass.config.config_dir = str(tmp_path)
-    debug = tmp_path / "custom_components" / "schulmanager_online" / "debug"
-    debug.mkdir(parents=True)
-    (debug / "old.json").write_text("{}")
+    old = tmp_path / "www" / "schulmanager-schedule-card.js"
+    old.parent.mkdir(parents=True)
+    old.write_text("class SchulmanagerScheduleCard {}")
     seen = []
-    for name in ("exists", "glob", "unlink"):
+    for name in ("is_file", "read_text", "unlink"):
         original = getattr(pathlib.Path, name)
 
         def spy(self, *args, _original=original, _name=name, **kwargs):
@@ -314,13 +317,14 @@ async def test_file_checks_run_outside_the_event_loop(hass, tmp_path, monkeypatc
             return _original(self, *args, **kwargs)
 
         monkeypatch.setattr(pathlib.Path, name, spy)
-    await integration._register_custom_cards(hass)
-    await integration._async_register_services(hass)
-    await hass.services.async_call(DOMAIN, "clear_debug", {}, blocking=True)
+    hass.config.components.add("frontend")
+    hass.http = MagicMock(async_register_static_paths=AsyncMock())
+    with patch("homeassistant.components.frontend.add_extra_js_url"):
+        await integration._register_custom_cards(hass)
     observed = list(seen)
-    assert {name for name, _ in observed} == {"exists", "glob", "unlink"}
+    assert {name for name, _ in observed} == {"is_file", "read_text", "unlink"}
     assert {where for _, where in observed} == {"executor"}, observed
-    assert not (debug / "old.json").exists()
+    assert not old.exists()
 
 
 # --- 13. a school that failed at setup is probed with a growing gap

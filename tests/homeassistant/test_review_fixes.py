@@ -48,7 +48,7 @@ async def test_blocked_network_while_running_logs_in_once_per_hour(hass, server,
     entry = await add(hass)
     block_network(server)
     logins = count_logins(server)
-    for api in hass.data[DOMAIN][entry.entry_id]["api_instances"].values():
+    for api in entry.runtime_data.api_instances.values():
         api.token = None
     for step in range(9):  # every 15 minutes for two hours
         freezer.move_to(start + timedelta(minutes=15 * step))
@@ -257,3 +257,5 @@ async def test_new_homework_event_only_after_a_successful_first_fetch(hass, serv
     freezer.move_to(local(2027, 1, 11, 9, 0))  # the server now lists Monday's homework
     await refresh(hass, entry)
     assert [e.data["date"] for e in events] == ["2027-01-11"]
+    # No name and no other personal fields in the recorded event.
+    assert set(events[0].data) == {"student_id", "subject", "homework", "date"}

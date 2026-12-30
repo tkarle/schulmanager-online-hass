@@ -1,12 +1,79 @@
 # Changelog
 
+## 2.1.0 (2026-12-30)
+
+The fork includes upstream 2.1.0 and keeps cached parent-teacher meetings and learning-unit data when a session expires with a 401. See [upstream PR #29](https://github.com/rwunsch/schulmanager-online-hass/pull/29).
+
+### Added
+
+- **New parent letters are announced.** With *Include letters/messages* on, each new letter fires `schulmanager_online_letter_new` once, with the school, letter ID, title (as the school wrote it), sent date, reply deadline and number of attachments, but no letter text and no student fields (Home Assistant stores events). Existing letters, letters that arrive while Home Assistant is stopped and more than five from one school at once are not announced. See [New parent letters](README.md#new-parent-letters).
+- **Action `schulmanager_online.get_letter`** (response only): one letter the integration already has, with its text as plain text while the letter is unread, if Schulmanager delivers it. It does not contact Schulmanager, and the letter stays unread there. Automation traces keep its answer.
+- **Blueprint "Parent letter summary"**: an AI Task of your choice summarises each new letter (what to do and by when first) and the summary goes to your phone. The letter's text goes to that AI Task's provider. Without a text, or when the AI Task fails, the message has the title and the reply deadline.
+
+### Fixed
+
+- **Absences showed "unknown" when the school gives no day totals.** Seen live: a school answered the lesson statistics but no day totals. The state is now the number of absent lessons for such a school, and the new attribute `state_counts` says whether it counts days or lessons. A school that delivered day totals once keeps counting days; a refresh without them leaves the state unknown, so one statistic never mixes days and lessons.
+- The option description of the class book said its event carries the entry text; it does not, and now says so.
+
+## 2.0.1 (2026-12-29)
+
+No changes to the integration itself.
+
+### Changed
+
+- **HACS installs the integration from `schulmanager_online.zip`.** Each release now carries this file, built by a workflow from the integration folder. HACS downloads it instead of the single files (`zip_release` in `hacs.json`), and GitHub counts the downloads, so HACS can show how often it was installed. For a manual installation, unpack the ZIP into `<config>/custom_components/schulmanager_online`.
+
+## 2.0.0 (2026-12-29)
+
+The first full release of version 2.0. It contains all changes of 2.0.0-beta.1 to 2.0.0-beta.7 below; there are no code changes since beta.7.
+
+Highlights: two-factor login, several schools under one e-mail address, school-account (single sign-on) login (experimental), homework to-do lists, sensors for unread letters and messages, school calendar with holidays, opt-in sick notes, class book and absences, the API client in the separate library aioschulmanager, and the changes from the review for the HACS default list (beta.7).
+
+**Breaking changes since 1.x:** the `schulmanager_homework_new` and `schulmanager_grade_new` events no longer carry `student_name`, and the grade event no longer carries `grade` (beta.7); the `clear_debug` action is gone (beta.7); the timetable card is served from `/schulmanager_online/schulmanager-schedule-card.js` instead of `/local/` (beta.7); "Homework Overdue" reports `unknown`, because Schulmanager has no due date or completed state, and the homework `date` is the lesson date (beta.2); friendly names are shorter, while existing entity IDs stay the same (beta.2). Read the beta sections below before updating from 1.x.
+
+## 2.0.0-beta.7 (2026-12-29)
+
+Changes from the review for the HACS default list. Requires aioschulmanager 0.2.1 (adds its `NOTICE`, no code changes).
+
+### Changed
+
+- **The timetable card is served from the integration's own folder** (`/schulmanager_online/schulmanager-schedule-card.js`) instead of being copied to `<config>/www` and loaded from `/local/`. Nothing is written to your configuration folder any more. The old copy is deleted once, and only if it is this card. If you added `/local/schulmanager-schedule-card.js` as a dashboard resource by hand, remove it.
+- **The card shows your real timetable.** It reads the configured sensor and finds the student's **This week** sensor through the entity registry instead of guessing entity IDs, which did not match the integration's entities. The card picker suggests a **This week** sensor.
+- **Hidden input for secrets:** the password (setup, reauthentication, reconfigure) and the pasted single sign-on address are typed into hidden fields.
+- **One account per e-mail address, whatever the case:** `A@x.de` and `a@x.de` are the same account; existing entries are keyed in lower case on the next start.
+- **Less personal data in the history database:** the student's name, class and school details are no longer recorded with every sensor and calendar state (they stay visible as attributes and on the device).
+
+### Removed
+
+- **Breaking: `student_name` is no longer in the `schulmanager_homework_new` and `schulmanager_grade_new` events, and `grade` is no longer in `schulmanager_grade_new`.** Home Assistant stores events in its history database. Use `student_id` to tell students apart and the grade sensors for the value; see [the events guide](documentation/Integration_Events.md).
+- **The `clear_debug` action.** The integration has not written debug files for a long time, so the action had nothing to do.
+
+### Fixed
+
+- A calendar error no longer puts the error text into the entity's attributes, only its type.
+- Sign-in method names from the server are shown as plain text in the single sign-on dialog.
+
+### Documentation
+
+- README: installation starts with the HACS search; the card section describes the served card; a new section lists the servers the integration contacts.
+- `NOTICE` credits MrIcemanLE/Schulmanager-homeassistant for `todo.py`, the schedule export, the homework and grade events, the actions, the calendar highlighting and the Sick Today sensor, and MichelFR/ha-schulmanager-online for the school calendar. The README no longer says the code was written separately.
+- The troubleshooting guide is rewritten for the current version; the sensor reference lists all platforms; the old configuration guide is marked as history; examples use the entity IDs a new installation creates.
+- `strings.json` has the two calendar highlight option labels that the translations already had.
+
+## 2.0.0-beta.6 (2026-12-23)
+
+### Changed
+
+- **Home Assistant core conventions (Integration Quality Scale, Bronze):** per-entry state is kept in a typed `entry.runtime_data` instead of `hass.data`; the actions are registered once when the integration loads (`async_setup`) instead of with the first entry; entities share a base class in the new `entity.py` (it replaces `entity_utils.py`). Unique IDs, entity IDs, names and device links are unchanged, checked by a test against all 91 entities of a recorded setup. See the [quality plan](documentation/Quality_Plan.md).
+- **The actions stay available while no entry is loaded.** `clear_cache`, `refresh` and `get_schedule` then report "No Schulmanager entry is loaded." instead of being missing (before, they disappeared when the last entry was unloaded). `clear_debug` works without an entry. With entries loaded, the actions do what they did before; they now act only on entries that are loaded, not on an entry whose setup failed.
+
 ## 2.0.0-beta.5 (2026-12-23)
 
 The fork includes the upstream Beta 5 changes and carries forward its [parent-teacher meeting fix](https://github.com/rwunsch/schulmanager-online-hass/pull/29).
 
 ### Changed
 
-- **The API client and the parsers now come from the library [`aioschulmanager`](https://pypi.org/project/aioschulmanager/) 0.2.0** (a requirement in `manifest.json`, installed by Home Assistant). The integration's own copies are removed: the client, `bundleVersion` discovery, grades, period times and free hours, lesson processing and change detection, the timetable, homework and exam sensor views, the school calendar parser, the meeting parsers and the school display name. Behaviour is unchanged; the integration passes Home Assistant's local date and time to the functions that depend on it. Step 2 of the [path to an official integration](documentation/Core_Integration_Plan.md).
+- **The API client and the parsers now come from the library [`aioschulmanager`](https://pypi.org/project/aioschulmanager/) 0.2.0** (a requirement in `manifest.json`, installed by Home Assistant). The integration's own copies are removed: the client, `bundleVersion` discovery, grades, period times and free hours, lesson processing and change detection, the timetable, homework and exam sensor views, the school calendar parser, the meeting parsers and the school display name. Behaviour is unchanged; the integration passes Home Assistant's local date and time to the functions that depend on it. See the [quality plan](documentation/Quality_Plan.md).
 
 ## 2.0.0-beta.4 (2026-12-22)
 

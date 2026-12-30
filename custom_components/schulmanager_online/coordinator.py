@@ -34,6 +34,7 @@ from aioschulmanager.parsing import (
 from .const import DEFAULT_LOOKAHEAD_WEEKS, DOMAIN, UPDATE_INTERVAL
 from . import module_status
 from .student_utils import get_api_for_student, student_key
+from .letters import EVENT_LETTER_NEW, MAX_NEW_LETTERS_PER_REFRESH, letter_event_data, letter_key
 from .sensitive import SensitiveModules
 from .teacher import TeacherTimetables, account_teachers
 
@@ -116,6 +117,12 @@ class SchulmanagerDataUpdateCoordinator(DataUpdateCoordinator):
         self._pending_backoff: Dict[Any, tuple] = {}
         self._last_class_hours: Dict[Any, Any] = {}
         self._last_letters: Dict[Any, List[Dict[str, Any]]] = {}
+        # Unread letters from the widget endpoint; may carry fields the list lacks.
+        self._last_unread_letters: Dict[Any, List[Dict[str, Any]]] = {}
+        # Letters already announced, as letter_key(); schools whose letter list was
+        # fetched successfully in the current refresh (only those are compared).
+        self._seen_letters: set = set()
+        self._letters_fetched: set = set()
         self._account_sources: Dict[str, Dict[Any, Dict[str, Any]]] = {}
         self._seen_homework: set = set()
         self._seen_grades: set = set()
@@ -361,6 +368,7 @@ class SchulmanagerDataUpdateCoordinator(DataUpdateCoordinator):
             # Get letters (Elternbriefe) - these are account-wide, not per student.
             # Each school succeeds or fails on its own and keeps its last valid letters.
             include_letters = self.options.get("include_letters", True)
+            self._letters_fetched = set()
             if include_letters:
                 all_letters = []
                 for institution_id, api in self.api_instances.items():
@@ -376,6 +384,7 @@ class SchulmanagerDataUpdateCoordinator(DataUpdateCoordinator):
                         for letter in letters_list:
                             letter["_institution_id"] = institution_id
                         self._last_letters[institution_id] = copy.deepcopy(letters_list)
+                        self._letters_fetched.add(institution_id)
                         self._record_account_source("letters", institution_id, None)
                     except Exception as e:
                         _LOGGER.warning("Failed to get letters from a school (%s)", failure_reason(e))
@@ -607,7 +616,11 @@ class SchulmanagerDataUpdateCoordinator(DataUpdateCoordinator):
                     continue
                 try:
                     if kind == "letters":
-                        counts[kind][school_id] = len(await api.get_unread_letters())
+                        unread = await api.get_unread_letters()
+                        self._last_unread_letters[school_id] = copy.deepcopy(
+                            [letter for letter in unread if isinstance(letter, dict)]
+                        )
+                        counts[kind][school_id] = len(unread)
                     else:
                         counts[kind][school_id] = await api.get_unread_message_count()
                     self._record_account_source(source, school_id, None)
@@ -1017,16 +1030,17 @@ class SchulmanagerDataUpdateCoordinator(DataUpdateCoordinator):
         return fresh
 
     async def _detect_and_fire_events(self, data: Dict[str, Any]) -> None:
-        """Detect new homework and grades and fire Home Assistant events."""
+        """Detect new homework and grades and fire Home Assistant events.
+
+        Events land in the recorder's events table: no names and no grade values.
+        Automations get the student from student_id and the grade from the sensors.
+        """
         for student_id, student_data in data.get("students", {}).items():
-            info = student_data.get("info", {})
-            name = f"{info.get('firstname', '')} {info.get('lastname', '')}".strip()
             for item in self._fresh_items(student_id, student_data, "homework"):
                 self.hass.bus.async_fire(
                     "schulmanager_homework_new",
                     {
                         "student_id": student_id,
-                        "student_name": name,
                         "subject": homework_subject(item),
                         "homework": homework_text(item),
                         "date": item.get("date", ""),
@@ -1043,12 +1057,53 @@ class SchulmanagerDataUpdateCoordinator(DataUpdateCoordinator):
                     "schulmanager_grade_new",
                     {
                         "student_id": student_id,
-                        "student_name": name,
                         "subject": subject_name,
-                        "grade": g.get("value", ""),
                     },
                 )
                 _LOGGER.debug("Fired schulmanager_grade_new event")
+        for school_id in sorted(self._letters_fetched, key=str):
+            fresh = self._fresh_letters(school_id)
+            if len(fresh) > MAX_NEW_LETTERS_PER_REFRESH:
+                # Schools send a letter or two at a time; this many at once means the
+                # earlier list was incomplete. Mark them seen without announcing them.
+                _LOGGER.debug("Not announcing %d letters that appeared at once", len(fresh))
+                continue
+            for letter in fresh:
+                self.hass.bus.async_fire(EVENT_LETTER_NEW, letter_event_data(school_id, letter))
+                _LOGGER.debug("Fired %s event", EVENT_LETTER_NEW)
+
+    def _fresh_letters(self, school_id: Any) -> List[Dict[str, Any]]:
+        """Letters of a school not seen before; marks them seen.
+
+        Called only for a school whose letter list was fetched successfully in this
+        refresh. Its first successful fetch only seeds, so existing letters (and
+        letters that arrived while Home Assistant was stopped) are not announced.
+        """
+        seeded = ("letters", school_id) in self._seeded_sources
+        self._seeded_sources.add(("letters", school_id))
+        fresh = []
+        for letter in self._last_letters.get(school_id, []):
+            key = letter_key(school_id, letter)
+            if key is None or key in self._seen_letters:
+                continue
+            self._seen_letters.add(key)
+            if seeded:
+                fresh.append(letter)
+        return fresh
+
+    def letter_entries(
+        self, letter_id: str, institution_id: Any = None
+    ) -> Dict[Any, List[Dict[str, Any]]]:
+        """All known entries of one letter, per school, from the list and the widget."""
+        found: Dict[Any, List[Dict[str, Any]]] = {}
+        for source in (self._last_letters, self._last_unread_letters):
+            for school_id, letters in source.items():
+                if institution_id is not None and str(school_id) != str(institution_id):
+                    continue
+                for letter in letters:
+                    if isinstance(letter, dict) and str(letter.get("id")) == letter_id:
+                        found.setdefault(school_id, []).append(letter)
+        return found
 
     def _homework_key(self, student_id: int, item: Dict[str, Any]) -> Optional[str]:
         """Generate unique key for homework item."""

@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from collections import defaultdict
 import logging
+from pathlib import Path
 import re
 from typing import TYPE_CHECKING, Any
 
@@ -13,7 +14,11 @@ from homeassistant.exceptions import ConfigEntryAuthFailed, ConfigEntryNotReady
 from homeassistant.helpers.device_registry import (
     async_get as async_get_device_registry,
 )
-from homeassistant.helpers import entity_registry as er, issue_registry as ir
+from homeassistant.helpers import (
+    config_validation as cv,
+    entity_registry as er,
+    issue_registry as ir,
+)
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 
 from .accounts import (
@@ -34,17 +39,23 @@ from .coordinator import SchulmanagerDataUpdateCoordinator
 from .devices import async_register_devices
 from .homework_store import homework_store
 from .manual_refresh import async_manual_refresh
+from .models import SchulmanagerConfigEntry, SchulmanagerRuntimeData, async_loaded_entries
 from .student_utils import student_key
 from .teacher import school_teachers
 
 if TYPE_CHECKING:
+    from homeassistant.core import ServiceCall
     from homeassistant.helpers.device_registry import DeviceEntry
+    from homeassistant.helpers.typing import ConfigType
 
 _LOGGER = logging.getLogger(__name__)
 
 PLATFORMS: list[Platform] = [
     Platform.SENSOR, Platform.CALENDAR, Platform.TODO, Platform.BINARY_SENSOR, Platform.BUTTON,
 ]
+
+# Set up from the UI only; configuration.yaml has no options for this integration.
+CONFIG_SCHEMA = cv.config_entry_only_config_schema(DOMAIN)
 
 # "<student>", or "<school>-<student>" when two schools use the same student ID.
 _STUDENT_KEY = re.compile(r"[0-9]+(-[0-9]+)?")
@@ -84,10 +95,19 @@ _LEGACY_ENTITY_KEYS = {
 
 # Setup retries come about every 80 s; a device refused this often is not a hiccup.
 DEVICE_REFUSALS_BEFORE_REAUTH = 3
+# hass.data key: {(entry ID, school ID): refused device logins in a row}. Not runtime_data:
+# it must outlive the failed setups it counts, and a failed setup has no runtime data.
+_DEVICE_REFUSALS = f"{DOMAIN}_device_refusals"
+
+
+async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
+    """Register the actions once; they stay while no entry is loaded and then say so."""
+    _async_register_services(hass)
+    return True
 
 
 def _device_refusals(hass: HomeAssistant) -> dict:
-    return hass.data.setdefault(DOMAIN, {}).setdefault("_device_refusals", {})
+    return hass.data.setdefault(_DEVICE_REFUSALS, {})
 
 
 def _count_device_refusal(hass: HomeAssistant, entry: ConfigEntry, school_id: Any) -> bool:
@@ -101,9 +121,19 @@ def _count_device_refusal(hass: HomeAssistant, entry: ConfigEntry, school_id: An
     return True
 
 
-async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
+async def async_setup_entry(hass: HomeAssistant, entry: SchulmanagerConfigEntry) -> bool:
     """Set up Schulmanager Online from a config entry."""
     email = entry.data[CONF_EMAIL]
+    # Password entries are keyed by the e-mail address without case (since 2.0.0).
+    unique_id = getattr(entry, "unique_id", None)
+    if (
+        isinstance(unique_id, str)
+        and not unique_id.startswith("sso_")
+        and unique_id != unique_id.casefold()
+        and hass.config_entries.async_entry_for_domain_unique_id(DOMAIN, unique_id.casefold())
+        is None
+    ):
+        hass.config_entries.async_update_entry(entry, unique_id=unique_id.casefold())
     password = entry.data[CONF_PASSWORD]
     # Entries from before the school list only knew one school, or none by ID.
     schools = [dict(school) for school in entry.data.get("schools") or []] or [{
@@ -151,7 +181,8 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
             # Login result and roster are separate outcomes: an accepted login
             # proves the credentials even if the roster is empty.
             accepted_logins += 1
-            hass.data.get(DOMAIN, {}).get("_device_refusals", {}).pop((entry.entry_id, stored_id), None)
+            if refusals := hass.data.get(_DEVICE_REFUSALS):
+                refusals.pop((entry.entry_id, stored_id), None)
             if not school.get("id"):
                 school["id"] = api.institution_id or 0
             students = await async_load_school(api, school)
@@ -229,17 +260,14 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
             hass, entry, session, by_id[school_id]
         )
 
-    # Store coordinator, API instances, and students in hass data
-    hass.data.setdefault(DOMAIN, {})
-    hass.data[DOMAIN][entry.entry_id] = {
-        "coordinator": coordinator,
-        "api_instances": api_instances,
-        "students": all_students,
-        "schools": entry.data.get("schools", []),
-        # Compared by the update listener: only changed options or credentials reload.
-        "options": dict(entry.options),
-        "credentials": (email, password),
-    }
+    entry.runtime_data = SchulmanagerRuntimeData(
+        coordinator=coordinator,
+        api_instances=api_instances,
+        students=all_students,
+        schools=entry.data.get("schools", []),
+        options=dict(entry.options),
+        credentials=(email, password),
+    )
 
     # Fetch initial data
     await coordinator.async_config_entry_first_refresh()
@@ -255,9 +283,6 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
 
     # Set up options update listener
     entry.async_on_unload(entry.add_update_listener(async_update_options))
-
-    # Register services once per run
-    await _async_register_services(hass)
 
     return True
 
@@ -504,35 +529,36 @@ async def async_remove_entry(hass: HomeAssistant, entry: ConfigEntry) -> None:
             )
 
 
-async def async_update_options(hass: HomeAssistant, entry: ConfigEntry) -> None:
+async def async_update_options(hass: HomeAssistant, entry: SchulmanagerConfigEntry) -> None:
     """Reload once after changed options or credentials.
 
     The reauth flow only updates the stored password; this listener reloads the
     entry, as Home Assistant expects for entries with an update listener. Other
     data updates (for example the recorded school owners) do not reload.
     """
-    runtime = hass.data.get(DOMAIN, {}).get(entry.entry_id)
+    # Absent before the first successful setup and after an unload.
+    runtime: SchulmanagerRuntimeData | None = getattr(entry, "runtime_data", None)
     if (
         runtime is not None
-        and runtime.get("options") == dict(entry.options)
-        and runtime.get("credentials") == (entry.data.get(CONF_EMAIL), entry.data.get(CONF_PASSWORD))
+        and runtime.options == dict(entry.options)
+        and runtime.credentials == (entry.data.get(CONF_EMAIL), entry.data.get(CONF_PASSWORD))
     ):
         return
     await hass.config_entries.async_reload(entry.entry_id)
 
 
 async def async_remove_config_entry_device(
-    hass: HomeAssistant, entry: ConfigEntry, device: DeviceEntry
+    hass: HomeAssistant, entry: SchulmanagerConfigEntry, device: DeviceEntry
 ) -> bool:
     """Allow removing the device of a student who is no longer listed.
 
     The account device and devices of current students stay, and nothing is
     removed while a school of the account is unreachable.
     """
-    runtime = hass.data.get(DOMAIN, {}).get(entry.entry_id)
+    runtime: SchulmanagerRuntimeData | None = getattr(entry, "runtime_data", None)
     if runtime is None:
         return False
-    coordinator = runtime["coordinator"]
+    coordinator = runtime.coordinator
     if coordinator.pending_school_ids:
         return False  # a school is unreachable: its students are not known now
     current = {str(key) for key in ((coordinator.data or {}).get("students") or {})}
@@ -545,17 +571,12 @@ async def async_remove_config_entry_device(
     return True
 
 
-async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
-    """Unload a config entry."""
-    if unload_ok := await hass.config_entries.async_unload_platforms(entry, PLATFORMS):
-        hass.data[DOMAIN].pop(entry.entry_id)
-        # Unregister services if no entries left
-        if not hass.data.get(DOMAIN):
-            hass.services.async_remove(DOMAIN, "clear_cache")
-            hass.services.async_remove(DOMAIN, "refresh")
-            hass.services.async_remove(DOMAIN, "clear_debug")
-            hass.services.async_remove(DOMAIN, "get_schedule")
-    return unload_ok
+async def async_unload_entry(hass: HomeAssistant, entry: SchulmanagerConfigEntry) -> bool:
+    """Unload a config entry; Home Assistant then drops its runtime data.
+
+    The actions stay registered (see async_setup) and report when no entry is loaded.
+    """
+    return await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
 
 
 async def async_migrate_entry(hass: HomeAssistant, config_entry: ConfigEntry) -> bool:
@@ -571,120 +592,93 @@ async def async_migrate_entry(hass: HomeAssistant, config_entry: ConfigEntry) ->
     return True
 
 
-async def _register_custom_cards(hass: HomeAssistant) -> None:
-    """Register custom Lovelace cards."""
+CARD_FILENAME = "schulmanager-schedule-card.js"
+# Served from the integration's own folder; nothing is written to the user's
+# config folder. The version in the query makes browsers load a new card after
+# an update instead of a cached one.
+CARD_URL_PATH = f"/{DOMAIN}/{CARD_FILENAME}"
+CARD_REGISTERED = f"{DOMAIN}_card_registered"
+# Marks a copy that versions before 2.0.0 wrote to <config>/www themselves.
+_OLD_CARD_MARKER = "class SchulmanagerScheduleCard"
+
+
+def _remove_old_card_copy(config_dir: str) -> bool:
+    """Delete the card copy that versions before 2.0.0 wrote to <config>/www.
+
+    Only a file that is this integration's card is removed, so a file of the
+    same name that the user made is left alone.
+    """
+    old = Path(config_dir) / "www" / CARD_FILENAME
     try:
-        from pathlib import Path
-        
-        # Get the www directory path
-        www_path = Path(__file__).parent / "www"
-        card_file = www_path / "schulmanager-schedule-card.js"
-        
-        if not await hass.async_add_executor_job(card_file.exists):
-            _LOGGER.warning("Card file not found: %s", card_file)
+        if not old.is_file() or _OLD_CARD_MARKER not in old.read_text(encoding="utf-8"):
+            return False
+        old.unlink()
+    except (OSError, UnicodeDecodeError):
+        return False
+    return True
+
+
+async def _register_custom_cards(hass: HomeAssistant) -> None:
+    """Serve the bundled card from the integration folder and load it in the frontend."""
+    if hass.data.get(CARD_REGISTERED):
+        return
+    hass.data[CARD_REGISTERED] = True
+    card_file = Path(__file__).parent / "www" / CARD_FILENAME
+    try:
+        if not await hass.async_add_executor_job(card_file.is_file):
+            _LOGGER.warning("Bundled card file is missing; the card is not available")
             return
-        
-        # Use the correct Home Assistant method
-        # Copy the card to the www directory for access
-        ha_www_dir = Path(hass.config.config_dir) / "www"
-        
-        # Create www directory if it doesn't exist
-        def ensure_www_dir():
-            ha_www_dir.mkdir(parents=True, exist_ok=True)
-        
-        await hass.async_add_executor_job(ensure_www_dir)
-        
-        target_file = ha_www_dir / "schulmanager-schedule-card.js"
-        
-        # Copy file content asynchronously
-        def copy_card():
-            with open(card_file, encoding='utf-8') as src:
-                content = src.read()
-            with open(target_file, 'w', encoding='utf-8') as dst:
-                dst.write(content)
-            _LOGGER.debug("Card file size: %d bytes", len(content))
-            return len(content)
-        
-        file_size = await hass.async_add_executor_job(copy_card)
-        _LOGGER.info("✅ Copied card to: %s (%d bytes)", target_file, file_size)
-        
-        # Verify file exists
-        def verify_card():
-            exists = target_file.exists()
-            size = target_file.stat().st_size if exists else 0
-            return exists, size
-        
-        exists, size = await hass.async_add_executor_job(verify_card)
-        _LOGGER.info("Card verification - Exists: %s, Size: %d bytes", exists, size)
-        
-        if not exists or size == 0:
-            _LOGGER.error("❌ Card file copy failed or empty!")
+        if "frontend" not in hass.config.components:
+            _LOGGER.debug("Frontend not loaded; the schedule card is not registered")
             return
-        
-        # Register with frontend
         from homeassistant.components.frontend import add_extra_js_url
-        card_url = "/local/schulmanager-schedule-card.js"
-        add_extra_js_url(hass, card_url)
-        _LOGGER.info("✅ Added JS URL to frontend: %s", card_url)
-        
-        # Check if card content is valid JavaScript
-        def check_js_content():
-            with open(target_file, encoding='utf-8') as f:
-                content = f.read()
-            has_custom_element = 'customElements.define' in content
-            has_class_def = 'class SchulmanagerScheduleCard' in content
-            return has_custom_element, has_class_def, len(content)
-        
-        has_element, has_class, content_len = await hass.async_add_executor_job(check_js_content)
-        _LOGGER.info("JS Content check - CustomElement: %s, Class: %s, Length: %d", 
-                    has_element, has_class, content_len)
-        
-        _LOGGER.info("🎨 Custom card registration completed successfully")
-        
-    except Exception as e:
-        _LOGGER.error("Failed to register custom cards (%s)", type(e).__name__)
+        from homeassistant.components.http import StaticPathConfig
+        from homeassistant.loader import async_get_integration
+
+        await hass.http.async_register_static_paths(
+            [StaticPathConfig(CARD_URL_PATH, str(card_file), True)]
+        )
+        integration = await async_get_integration(hass, DOMAIN)
+        add_extra_js_url(hass, f"{CARD_URL_PATH}?v={integration.version}")
+        if await hass.async_add_executor_job(_remove_old_card_copy, hass.config.config_dir):
+            _LOGGER.info("Removed the old card copy from the www folder")
+    except Exception as err:  # noqa: BLE001 - the card must never block the setup
+        _LOGGER.error("Failed to register the schedule card (%s)", type(err).__name__)
 
 
-async def _async_register_services(hass: HomeAssistant) -> None:
-    """Register Schulmanager Online services (idempotent)."""
+@callback
+def _async_register_services(hass: HomeAssistant) -> None:
+    """Register the integration's actions (idempotent).
+
+    Called from async_setup, so the actions exist without any entry. Each one works on
+    all loaded entries and raises ServiceValidationError when none is loaded.
+    """
     if hass.services.has_service(DOMAIN, "clear_cache"):
         return
 
-    async def _svc_clear_cache(call):
-        for data in hass.data.get(DOMAIN, {}).values():
-            api_instances = data.get("api_instances", {})
-
-            for school_api in api_instances.values():
+    async def _svc_clear_cache(call: ServiceCall) -> None:
+        for entry in async_loaded_entries(hass):
+            for school_api in entry.runtime_data.api_instances.values():
                 try:
                     school_api.token = None
                     school_api.token_expires = None
                 except Exception:
                     pass
 
-    async def _svc_refresh(call):
+    async def _svc_refresh(call: ServiceCall) -> None:
         # At most once per 5 minutes per entry (shared with the Refresh button)
-        for data in hass.data.get(DOMAIN, {}).values():
-            if coord := data.get("coordinator"):
-                await async_manual_refresh(coord)
-
-    def _clear_debug_files() -> None:
-        """Runs in the executor: file system calls block."""
-        from pathlib import Path
-        p = Path(hass.config.path("custom_components", "schulmanager_online", "debug"))
-        if p.exists():
-            for child in p.glob("*"):
-                try:
-                    if child.is_file():
-                        child.unlink()
-                except Exception:
-                    pass
-
-    async def _svc_clear_debug(call):
-        try:
-            await hass.async_add_executor_job(_clear_debug_files)
-        except Exception:
-            _LOGGER.debug("Clear debug failed")
+        for entry in async_loaded_entries(hass):
+            await async_manual_refresh(entry.runtime_data.coordinator)
 
     hass.services.async_register(DOMAIN, "clear_cache", _svc_clear_cache)
     hass.services.async_register(DOMAIN, "refresh", _svc_refresh)
-    hass.services.async_register(DOMAIN, "clear_debug", _svc_clear_debug)
+
+    # Imported here: __init__ stays importable without the platform modules' imports
+    # (the offline tests load it with a minimal set of Home Assistant stubs).
+    from .schedule_export import async_register_get_schedule
+
+    async_register_get_schedule(hass)
+
+    from .letters import async_register_get_letter
+
+    async_register_get_letter(hass)

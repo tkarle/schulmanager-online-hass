@@ -26,7 +26,9 @@
           "include_exams": "Include exams/tests",
           "include_letters": "Include letters/messages",
           "include_grades": "Include grades (experimental)",
-          "include_messages": "Include unread messages"
+          "include_messages": "Include unread messages",
+          "schedule_highlight": "Highlight schedule changes (use emojis)",
+          "schedule_hide_cancelled_no_highlight": "Hide cancellations when highlight is off"
         }
       },
       "reauth_confirm": {
@@ -112,13 +114,15 @@
           "excluded_subjects": "Exclude subjects from the schedule (comma-separated abbreviations)",
           "include_sick_notes": "Load sick notes (sensitive)",
           "include_classbook": "Load class book entries (sensitive)",
-          "include_absences": "Load absence statistics (sensitive)"
+          "include_absences": "Load absence statistics (sensitive)",
+          "schedule_highlight": "Highlight schedule changes (use emojis)",
+          "schedule_hide_cancelled_no_highlight": "Hide cancellations when highlight is off"
         },
         "data_description": {
           "include_learning": "Shows the number of new learning units per course. Only the course list and the new-unit counts are read; a unit is never opened, so nothing is marked as seen.",
           "excluded_subjects": "Lessons of these subjects (abbreviation or name, e.g. \"Ku, Mu\") are left out of all schedule sensors, calendars and get_schedule. Leave empty to show all.",
           "include_sick_notes": "Loads your children's sick notes from Schulmanager into Home Assistant: a \"Sick Today\" binary sensor and a \"Sick Notes\" calendar. These are health data about your child. Home Assistant stores them in its history database and in backups, and every Home Assistant user can see them. Off by default.",
-          "include_classbook": "Loads your children's class book entries (for example remarks on behaviour) into Home Assistant: a \"Class Book\" calendar, a counter for the school year and the event schulmanager_online_classbook_new with the entry text. These are sensitive data about your child. Home Assistant stores them in its history database and in backups, and every Home Assistant user can see them. Off by default.",
+          "include_classbook": "Loads your children's class book entries (for example remarks on behaviour) into Home Assistant: a \"Class Book\" calendar, a counter for the school year and the event schulmanager_online_classbook_new for each new entry (without its text). These are sensitive data about your child. Home Assistant stores them in its history database and in backups, and every Home Assistant user can see them. Off by default.",
           "include_absences": "Loads your children's absence totals for the school year (days and lessons, excused and unexcused) into Home Assistant as an \"Absences\" sensor. These are sensitive data about your child. Home Assistant stores them in its history database and in backups, and every Home Assistant user can see them. Off by default."
         }
       }
@@ -133,10 +137,6 @@
       "name": "Refresh data now",
       "description": "Requests an immediate update (5-minute cooldown between manual refreshes)."
     },
-    "clear_debug": {
-      "name": "Clear debug files",
-      "description": "Deletes debug dumps stored by the integration on the host."
-    },
     "get_schedule": {
       "name": "Get schedule",
       "description": "Returns the structured week plan (lessons per day, periods, changes) that the integration already has, e.g. for the Stundenplan Card. Does not contact Schulmanager.",
@@ -148,6 +148,24 @@
         "student_id": {
           "name": "Student ID",
           "description": "Only this student."
+        }
+      }
+    },
+    "get_letter": {
+      "name": "Get parent letter",
+      "description": "Returns one parent letter that the integration already has: title, dates, number of attachments and the text, if Schulmanager delivers it. Does not contact Schulmanager and does not mark the letter as read. Use the letter_id of the schulmanager_online_letter_new event.",
+      "fields": {
+        "letter_id": {
+          "name": "Letter ID",
+          "description": "The letter_id from the schulmanager_online_letter_new event."
+        },
+        "institution_id": {
+          "name": "School ID",
+          "description": "The institution_id from the event; only needed when two schools use the same letter ID."
+        },
+        "config_entry_id": {
+          "name": "Config entry",
+          "description": "Only letters of this Schulmanager entry."
         }
       }
     }
@@ -320,6 +338,12 @@
   "exceptions": {
     "config_entry_not_loaded": {
       "message": "The Schulmanager entry {entry_id} is not loaded."
+    },
+    "no_loaded_entry": {
+      "message": "No Schulmanager entry is loaded."
+    },
+    "letter_not_found": {
+      "message": "No parent letter with ID {letter_id} is known. The integration only knows the letters of its last update."
     }
   }
 }

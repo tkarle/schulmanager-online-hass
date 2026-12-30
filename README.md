@@ -8,7 +8,7 @@ A custom Home Assistant integration for [Schulmanager Online](https://login.schu
 
 The extended school dashboard also supports **additional lessons (Zusatzunterricht), hiding individual periods, and replacing lessons with school events through a separate calendar**. These features use separately configured HA templates and dashboard cards. They are documented in the [dashboard extensions guide](documentation/Dashboard_Extensions.md); installing the integration alone does not install that dashboard.
 
-This fork's v2.0 beta builds on [Robert Wunsch's v2.0.0-beta.5](https://github.com/rwunsch/schulmanager-online-hass/releases/tag/v2.0.0-beta.5).
+This fork builds on [Robert Wunsch's v2.1.0](https://github.com/rwunsch/schulmanager-online-hass/releases/tag/v2.1.0) and retains the [parent-teacher meeting fix](https://github.com/rwunsch/schulmanager-online-hass/pull/29).
 
 New in v2.0: **two-factor login**, a working login for **several schools** under one e-mail address, homework lists you can tick off, and sensors for unread letters and messages. See the [changelog](CHANGELOG.md).
 
@@ -86,7 +86,7 @@ Its attributes include `total_lessons`, `scheduled_periods`, `event_periods`, `c
 - Optional experimental grade sensors: an overall average and one average per subject, and an overview grouped by subject. The integration shows its own **unweighted** calculation when individual grades are available and reports the school's release stage in the attributes. See [Grades](documentation/Grades_API_Documentation.md).
 - Homework and grades are checked even when the school's module list omits them. `source_status` distinguishes release settings, refused requests and valid empty results.
 - A homework to-do list per student. Items you tick off are remembered in Home Assistant only, with the time they were ticked off; nothing is sent to the school. Deleting an item hides it for good, even though Schulmanager still lists it. The blueprint [`cleanup_homework.yaml`](blueprints/automation/schulmanager_online/cleanup_homework.yaml) deletes items daily that were completed more than N days ago (default 14): import it under **Settings → Automations & scenes → Blueprints → Import blueprint** with the file's GitHub URL.
-- Sensors for the number of unread letters and messages per school.
+- Sensors for the number of unread letters and messages per school, and the event `schulmanager_online_letter_new` for each new parent letter (see [New parent letters](#new-parent-letters)).
 - A schedule calendar is created for each student. Homework and exam calendars can be enabled in the integration options.
 
 ### School calendar, holidays and binary sensors
@@ -134,7 +134,7 @@ The [dashboard extensions guide](documentation/Dashboard_Extensions.md) includes
 
 ### Lovelace timetable card
 
-The integration bundles `schulmanager-schedule-card`, with weekly matrix, weekly list, daily list, and compact views. Home Assistant copies it to `/local/` and registers it when the integration starts. The card is experimental and uses legacy entity-name discovery. It shows an empty state or an entity status when timetable data is unavailable. Use the extended dashboard for external-calendar `Action` rules. See the [bundled card reference](documentation/Custom_Card_Documentation.md).
+The integration bundles `schulmanager-schedule-card`, with weekly matrix, weekly list, daily list, and compact views. Home Assistant serves it from the integration's own folder and loads it when the integration starts; nothing is written to your configuration folder. Point the card at a student's **This week** sensor. The card is experimental. It shows an empty state or an entity status when timetable data is unavailable, never sample data. Use the extended dashboard for external-calendar `Action` rules. See the [bundled card reference](documentation/Custom_Card_Documentation.md).
 
 The examples below use placeholder entity IDs. Select the actual IDs created for your student under **Settings → Devices & services → Schulmanager Online**.
 
@@ -149,11 +149,11 @@ The examples below use placeholder entity IDs. Select the actual IDs created for
 
 ### Manual
 
-Copy `custom_components/schulmanager_online` from a release into `<config>/custom_components/schulmanager_online`, then restart Home Assistant and add the integration from **Settings → Devices & services**.
+Download `schulmanager_online.zip` from a [release](https://github.com/rwunsch/schulmanager-online-hass/releases) and unpack it into `<config>/custom_components/schulmanager_online` (the ZIP holds the folder's contents), then restart Home Assistant and add the integration from **Settings → Devices & services**.
 
 ## Setup and options
 
-Sign in with the email address and password for your Schulmanager Online account. To connect another account with a different email address, use **Add integration** again. If one login already gives you access to several schools, setup discovers the schools and their students in a single entry.
+Sign in with the email address and password for your Schulmanager Online account. To connect another account with a different email address, use **Add integration** again; the same address in other upper or lower case counts as the same account. If one login already gives you access to several schools, setup discovers the schools and their students in a single entry.
 
 If your account uses two-factor login, setup asks for the code from the e-mail or your authenticator app, one school at a time. You normally need it only once.
 
@@ -170,7 +170,7 @@ In the integration's **Configure** dialog, you can set:
 | Weeks to look ahead | Timetable range, from 1 to 4 weeks | 2 |
 | Include homework | Create homework sensors, calendar and to-do list | On |
 | Include exams/tests | Create exam sensors and calendar | On |
-| Include letters/messages | Fetch letters and count unread ones | On |
+| Include letters/messages | Fetch letters, count unread ones and announce new letters | On |
 | Include unread messages | Count unread messages; their content is not read | On |
 | Include grades | Fetch grades and create average sensors | Off |
 | Highlight schedule changes | Use emoji markers for substitutions and cancellations in the timetable calendar | On |
@@ -180,6 +180,10 @@ In the integration's **Configure** dialog, you can set:
 
 The integration polls Schulmanager Online every 15 minutes. Timetable sensor calculations use Home Assistant's configured local time zone.
 
+### Which servers it contacts
+
+The integration talks to `login.schulmanager-online.de`. To learn the current version of the Schulmanager web app, which the API expects, it also downloads that web app's public JavaScript files from the addresses the Schulmanager login page names (these can be on a content delivery network). These downloads carry no login, cookie or personal data. Nothing is sent anywhere else.
+
 ## Dashboard examples
 
 ### Schedule summary
@@ -188,13 +192,13 @@ The integration polls Schulmanager Online every 15 minutes. Timetable sensor cal
 type: entities
 title: School
 entities:
-  - entity: sensor.current_lesson_your_student
+  - entity: sensor.your_student_current_lesson
     name: Current lesson
-  - entity: sensor.next_lesson_your_student
+  - entity: sensor.your_student_next_lesson
     name: Next lesson
-  - entity: sensor.lessons_today_your_student
+  - entity: sensor.your_student_lessons_today
     name: Lessons today
-  - entity: sensor.lessons_changes_today_your_student
+  - entity: sensor.your_student_changes_today
     name: Changes today
 ```
 
@@ -204,7 +208,7 @@ entities:
 type: entities
 title: Next week
 entities:
-  - entity: sensor.lessons_next_week_your_student
+  - entity: sensor.your_student_lessons_next_week
     name: Lessons, events, and cancellations
     secondary_info: last-changed
 ```
@@ -214,7 +218,7 @@ To build a grid or a custom card, use the sensor's `lessons` attribute. Each row
 For example, a template can show the event periods without counting the cancelled originals again:
 
 ```jinja
-{% set events = state_attr('sensor.lessons_next_week_your_student', 'events') or [] %}
+{% set events = state_attr('sensor.your_student_lessons_next_week', 'events') or [] %}
 {% for event in events %}
 {{ event.title }} on {{ event.date }}: periods {{ event.periods | join(', ') }}
 {% endfor %}
@@ -226,9 +230,9 @@ For example, a template can show the event periods without counting the cancelle
 type: calendar
 initial_view: listWeek
 entities:
-  - calendar.lessons_your_student
-  - calendar.homework_your_student
-  - calendar.exams_your_student
+  - calendar.your_student_lessons
+  - calendar.your_student_homework
+  - calendar.your_student_exams
 ```
 
 Homework and exam calendar entities only exist when their options are enabled.
@@ -239,6 +243,7 @@ Ready-made automations; import with the button or under **Settings → Automatio
 
 - **Morning summary** ([import](https://my.home-assistant.io/redirect/blueprint_import/?blueprint_url=https%3A%2F%2Fgithub.com%2Frwunsch%2Fschulmanager-online-hass%2Fblob%2Fmain%2Fblueprints%2Fautomation%2Fschulmanager_online%2Fmorning_summary.yaml)): one message at a set time on chosen weekdays with school hours, lessons, changes, exams, homework dated today and open to-do items; optionally only on school days or only when something is due.
 - **Schedule change alert** ([import](https://my.home-assistant.io/redirect/blueprint_import/?blueprint_url=https%3A%2F%2Fgithub.com%2Frwunsch%2Fschulmanager-online-hass%2Fblob%2Fmain%2Fblueprints%2Fautomation%2Fschulmanager_online%2Fschedule_change_alert.yaml)): a message when a lesson of today or the next school day changes or is cancelled, held back during quiet hours.
+- **Parent letter summary** ([import](https://my.home-assistant.io/redirect/blueprint_import/?blueprint_url=https%3A%2F%2Fgithub.com%2Frwunsch%2Fschulmanager-online-hass%2Fblob%2Fmain%2Fblueprints%2Fautomation%2Fschulmanager_online%2Fletter_summary.yaml)): when a new parent letter arrives, an AI Task of your choice summarises it (what to do and by when first) and the summary is sent as a message. The letter's text goes to that AI Task's provider; choose a local one if it must not leave your home. Without a text, or if the AI Task fails, the message has the title and the reply deadline.
 - **Clean up homework** ([import](https://my.home-assistant.io/redirect/blueprint_import/?blueprint_url=https%3A%2F%2Fgithub.com%2Frwunsch%2Fschulmanager-online-hass%2Fblob%2Fmain%2Fblueprints%2Fautomation%2Fschulmanager_online%2Fcleanup_homework.yaml)): deletes ticked-off homework after N days.
 
 Details: [Automation examples](documentation/Automation_Examples.md#-blueprints).
@@ -251,13 +256,13 @@ Notify when the state of the next-week summary changes:
 alias: School schedule update
 triggers:
   - trigger: state
-    entity_id: sensor.lessons_next_week_your_student
+    entity_id: sensor.your_student_lessons_next_week
 actions:
   - action: notify.mobile_app_phone
     data:
       title: School timetable update
       message: >-
-        {{ states('sensor.lessons_next_week_your_student') }}
+        {{ states('sensor.your_student_lessons_next_week') }}
 mode: single
 ```
 
@@ -265,9 +270,13 @@ For detailed changes, read the `changes` attribute from the **Changes Detected**
 
 ### New homework and grade events
 
-The integration also fires `schulmanager_homework_new` and `schulmanager_grade_new` on Home Assistant's event bus. Both include `student_id`, `student_name` and `subject`; homework events add `homework` and `date`, while grade events add `grade`. Grade fetching must be enabled for grade events.
+The integration also fires `schulmanager_homework_new` and `schulmanager_grade_new` on Home Assistant's event bus. Both include `student_id` and `subject`; homework events add `homework` and `date`. They carry no student name and no grade value, because Home Assistant stores events in its history database; read the grade from the grade sensors. Grade fetching must be enabled for grade events.
 
 The first successful load seeds the known items without notifying about existing homework or grades. Later refreshes emit events for newly seen keys. This tracking is held in memory and starts again after the integration restarts. The events do not create notifications by themselves. See [event payloads and notification examples](documentation/Integration_Events.md).
+
+### New parent letters
+
+With **Include letters/messages** on, each new parent letter fires `schulmanager_online_letter_new` once, with `institution_id`, `letter_id`, `title`, `sent`, `answer_deadline` and the number of `attachments`. The event carries no letter text and no student fields, because Home Assistant stores events; the title is passed on as the school wrote it. The response-only action `schulmanager_online.get_letter` returns the letter with its `text` (plain text, while the letter is unread, if Schulmanager delivers one), for automations that need it. Its answer is not written to the history database, but the traces of an automation that uses it keep it. Neither opens the letter in Schulmanager: it stays unread there. Letters that already exist, or that arrive while Home Assistant is stopped, are not announced, and neither are more than five from one school at once (that points to an incomplete earlier list). The blueprint **Parent letter summary** has an AI Task summarise each new letter and sends the summary to a phone (see [Blueprints](#blueprints)).
 
 ## Services
 
@@ -275,7 +284,7 @@ The integration provides these `schulmanager_online` services:
 
 - `refresh`: request an immediate data refresh; limited to once every five minutes.
 - `clear_cache`: clear cached authentication tokens so the next update authenticates again.
-- `clear_debug`: remove debug dump files created by the integration.
+- `get_letter`: response-only; returns one parent letter the integration already has (title, dates, number of attachments and plain `text` while the letter is unread), by the `letter_id` of the `schulmanager_online_letter_new` event, optionally with its `institution_id`. It does not contact Schulmanager and does not mark the letter as read.
 - `get_schedule`: response-only; returns the structured week plan the integration already has (lessons per day with times, period, subject, course, teachers, rooms, status and changes), optionally for one `config_entry_id` or `student_id`. It does not contact Schulmanager. The format follows the `get_schedule` contract of the [Stundenplan Suite](https://github.com/fabel-smith/stundenplan-suite); the suite currently calls this action only under the domain `schulmanager`, see [School calendar](documentation/School_Calendar.md#schulmanager_onlineget_schedule).
 
 ## Troubleshooting
@@ -312,13 +321,14 @@ This project is not affiliated with Schulmanager Online. Licensed under the [Apa
 1. Prepare the version in the integration manifest and the matching section in `CHANGELOG.md` in a pull request.
 2. After merging, confirm that HACS, Hassfest and the offline tests pass on the release commit on `main`. Create and push the tag `vX.Y.Z` at that exact commit.
 3. Publish the GitHub release with the title **Schulmanager Online vX.Y.Z** and the notes from the matching changelog section at the tagged commit. With GitHub CLI, use `gh release create vX.Y.Z --verify-tag --title "Schulmanager Online vX.Y.Z" --notes-file release-notes.md`.
+4. The workflow **Attach the integration ZIP to the release** then adds `schulmanager_online.zip`, which HACS installs (`zip_release` in `hacs.json`). It stops if the manifest version does not match the tag. Check that the file is on the release; to add it to an existing release, run the workflow by hand with the tag.
 
 ## Authors and acknowledgements
 
 - **Robert Wunsch ([@rwunsch](https://github.com/rwunsch))** — the original integration.
 - **[@tkarle](https://github.com/tkarle)** — the fork merged in v2.0: independent updates per school and module, original lesson values, grades, calendar fixes, dashboard gallery, tests and much of the documentation.
 - **[@cpetry](https://github.com/cpetry)** — asynchronous-operation and logging improvements, additional checks, and the correction to the tomorrow lesson count.
-- **[MrIcemanLE/Schulmanager-homeassistant](https://github.com/MrIcemanLE/Schulmanager-homeassistant)** — an independent integration that worked out the two-factor login and the login by user ID. The code here was written separately.
-- **[MichelFR/ha-schulmanager-online](https://github.com/MichelFR/ha-schulmanager-online)** — an independent integration whose endpoints and formats the school-account sign-in and the absence statistics follow (MIT, see `NOTICE`).
+- **[MrIcemanLE/Schulmanager-homeassistant](https://github.com/MrIcemanLE/Schulmanager-homeassistant)** — an independent integration that worked out the two-factor login and the login by user ID. Several parts here follow its code: the schedule export, the homework and grade events, the actions, the calendar highlighting, the sick-note and class-book requests, the teacher timetable, the parent-letter fields and the to-do lists (MIT, see `NOTICE`).
+- **[MichelFR/ha-schulmanager-online](https://github.com/MichelFR/ha-schulmanager-online)** — an independent integration whose endpoints and formats the school-account sign-in, the absence statistics and the school calendar follow (MIT, see `NOTICE`).
 
 Thank you to everyone who contributes code, reports issues, tests changes or improves the documentation. The complete history is on the [contributors page](https://github.com/rwunsch/schulmanager-online-hass/graphs/contributors) and in the Git history.

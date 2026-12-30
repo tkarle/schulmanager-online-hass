@@ -68,10 +68,9 @@ entry types `{name, entries: [{date, text, teacher, taughtLesson: {subject}}]}`.
 
 Home Assistant's recorder stores every event in its `events` table, so an event
 payload ends up in the history database and in backups. The class book event
-therefore carries no names and no text. Two older events do carry personal data:
-`schulmanager_grade_new` (`student_name`, `subject`, `grade`) and
-`schulmanager_homework_new` (`student_name`, `subject`, `homework` text), see
-[Homework and grade events](Integration_Events.md). To keep any of them out of the
+therefore carries no names and no text. Since 2.0.0 the grade and homework events
+carry no names or grade values either; `schulmanager_homework_new` still carries
+the homework text, see [Homework and grade events](Integration_Events.md). To keep any of them out of the
 database, exclude the event types in `configuration.yaml`:
 
 ```yaml
@@ -87,9 +86,14 @@ Automations still receive excluded events; only storing them is skipped.
 
 ## Absences ("Load absence statistics (sensitive)")
 
-Sensor **Absences** (`absences`): state = days absent in the current school year. Attributes:
+Sensor **Absences** (`absences`): state = days absent in the current school year; when the
+school gives no day totals but lesson statistics, the state is the number of absent lessons
+instead, and `state_counts` says which (`days` or `lessons`). Once day totals were delivered
+(since Home Assistant started), a refresh without them leaves the state unknown rather than
+switching to lessons. Seen live on 2026-12-30: one
+school answered the lesson statistics without day totals. Attributes:
 `absent_days`, `excused_days`, `unexcused_days`, `absent_lessons`, `excused_lessons`,
-`unexcused_lessons`, `total_lessons`, `by_subject` (**not recorded**), `availability`.
+`unexcused_lessons`, `total_lessons`, `state_counts`, `by_subject` (**not recorded**), `availability`.
 Excused = absent − unexcused, only when both are known; a part that is not answered stays
 `null`.
 

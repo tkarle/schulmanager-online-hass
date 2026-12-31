@@ -8,7 +8,7 @@ A custom Home Assistant integration for [Schulmanager Online](https://login.schu
 
 The extended school dashboard also supports **additional lessons (Zusatzunterricht), hiding individual periods, and replacing lessons with school events through a separate calendar**. These features use separately configured HA templates and dashboard cards. They are documented in the [dashboard extensions guide](documentation/Dashboard_Extensions.md); installing the integration alone does not install that dashboard.
 
-This fork builds on [Robert Wunsch's v2.2.0](https://github.com/rwunsch/schulmanager-online-hass/releases/tag/v2.2.0) and retains the [parent-teacher meeting fix](https://github.com/rwunsch/schulmanager-online-hass/pull/29).
+This fork builds on [Robert Wunsch's v2.2.1](https://github.com/rwunsch/schulmanager-online-hass/releases/tag/v2.2.1), which includes the [parent-teacher meeting fix](https://github.com/rwunsch/schulmanager-online-hass/pull/29).
 
 New in v2.0: **two-factor login**, a working login for **several schools** under one e-mail address, homework lists you can tick off, and sensors for unread letters and messages. See the [changelog](CHANGELOG.md).
 

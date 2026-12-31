@@ -8,7 +8,7 @@ A custom Home Assistant integration for [Schulmanager Online](https://login.schu
 
 The extended school dashboard also supports **additional lessons (Zusatzunterricht), hiding individual periods, and replacing lessons with school events through a separate calendar**. These features use separately configured HA templates and dashboard cards. They are documented in the [dashboard extensions guide](documentation/Dashboard_Extensions.md); installing the integration alone does not install that dashboard.
 
-This fork builds on [Robert Wunsch's v2.1.0](https://github.com/rwunsch/schulmanager-online-hass/releases/tag/v2.1.0) and retains the [parent-teacher meeting fix](https://github.com/rwunsch/schulmanager-online-hass/pull/29).
+This fork builds on [Robert Wunsch's v2.2.0](https://github.com/rwunsch/schulmanager-online-hass/releases/tag/v2.2.0) and retains the [parent-teacher meeting fix](https://github.com/rwunsch/schulmanager-online-hass/pull/29).
 
 New in v2.0: **two-factor login**, a working login for **several schools** under one e-mail address, homework lists you can tick off, and sensors for unread letters and messages. See the [changelog](CHANGELOG.md).
 
@@ -178,7 +178,7 @@ In the integration's **Configure** dialog, you can set:
 | Exclude subjects from the schedule | Comma-separated subject abbreviations or names (e.g. `Ku, Mu`) left out of all timetable sensors, calendars and `get_schedule` | Empty |
 | Load sick notes / class book entries / absence statistics (sensitive) | Sensitive data about your child, see [Sensitive modules](documentation/Sensitive_Modules.md) | Off |
 
-The integration polls Schulmanager Online every 15 minutes. Timetable sensor calculations use Home Assistant's configured local time zone.
+The integration polls Schulmanager Online every 15 minutes by day and hourly from 22:00 to 06:00 (local time). With the default options that is about 480 requests in about 170 HTTP calls a day for one school; see [Load on the Schulmanager backend](documentation/Backend_Load.md). Timetable sensor calculations use Home Assistant's configured local time zone.
 
 ### Which servers it contacts
 
